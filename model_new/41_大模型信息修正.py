@@ -28,6 +28,7 @@ import re
 import time
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import requests
 
@@ -223,19 +224,56 @@ def main() -> None:
     key = get_key()
     sig_txt = sig[["周期", "到期日", "下行概率", "NN概率", "融合概率",
                    "融合信号"]].to_csv(index=False)
+
+    # ---- 单日异动：|Δ|≥2bp 时让 LLM 专门解释原因与后续影响 ----
+    delta_bp, prev_dt, prev_y = np.nan, None, None
+    try:
+        raw = pd.read_excel(BASE / "data_ori" / "2026_ori_data_new.xlsx",
+                            sheet_name="滚动稳健标准化日频", header=None)
+        hi2 = raw.index[raw[0] == "指标名称"][0]
+        d2 = raw.iloc[hi2 + 1:].copy()
+        d2.columns = ["date"] + list(raw.iloc[hi2, 1:])
+        y_all = (pd.to_numeric(d2.set_index(pd.to_datetime(d2["date"]))[
+            "中国:国债到期收益率:10年"], errors="coerce")
+            .replace(0, np.nan).dropna().sort_index())
+        a = pd.Timestamp(asof)
+        if a in y_all.index:
+            earlier = y_all.loc[:a]
+            if len(earlier) >= 2:
+                prev_dt = earlier.index[-2]
+                prev_y = float(earlier.iloc[-2])
+                delta_bp = round((float(earlier.iloc[-1]) - prev_y) * 100, 1)
+    except Exception as exc:  # noqa: BLE001
+        print("  [收益率读取失败]", exc)
+    move_prompt = ""
+    move_tail = ""
+    if pd.notna(delta_bp) and abs(delta_bp) >= 2:
+        arrow = "下行" if delta_bp < 0 else "上行"
+        move_prompt = (
+            f"\n\n特别关注：{asof}当日10年期国债收益率较前一交易日"
+            f"({prev_dt.date() if prev_dt else '?'})变动 {delta_bp:+.1f}bp"
+            f"（单日{arrow}，超过2bp的异动）。请结合快讯解释这次单日异动"
+            "最可能的原因，并判断其对未来1-2周收益率方向的影响"
+            "（延续/回调/震荡），写入JSON字段\"异动解读\"（80字以内）。")
+        move_tail = ',"异动解读":"..."'
+
     prompt = (f"今天是{dt.date.today().isoformat()}。量化模型在{asof}对"
               f"中国10年期国债收益率的方向预测如下（下行=收益率下降=债涨，"
               f"概率越接近1越看下行）：\n{sig_txt}\n\n"
               f"近几日相关快讯：\n" +
-              "\n".join(news[:30]) +
+              "\n".join(news[:30]) + move_prompt +
               "\n\n请基于以上信息对每个周期的下行概率给出小幅修正"
               f"（范围±{MAX_ADJ}，正值=更看下行）。只输出JSON："
               '{"信息要点":["..."],"债市情绪":"偏多|中性|偏空(债)",'
               '"周期修正":{"h5":0.0,"h10":0.0,"h15":0.0,"h20":0.0},'
-              '"理由":"...","信息质量":"高|中|低"}')
+              '"理由":"...","信息质量":"高|中|低"'
+              + move_tail + '}')
     resp = call_llm(key, prompt)
     content = resp["choices"][0]["message"].get("content", "")
     op = extract_json(content)
+    if pd.notna(delta_bp) and abs(delta_bp) >= 2:
+        op["异动方向"] = "下行" if delta_bp < 0 else "上行"
+        op["当日变动bp"] = delta_bp
     print(f"  债市情绪: {op.get('债市情绪')}  信息质量: {op.get('信息质量')}")
 
     print("[4/4] 应用有界修正 ...")

@@ -361,11 +361,17 @@ def make_html(asof, ymode: str, sig: pd.DataFrame, y: pd.Series,
         news_html = "\n".join(news[:30]) if news else "（本次未命中相关快讯）"
         senti = str(llm.get("债市情绪", "—"))
         scolor = "green" if "偏多" in senti else ("red" if "偏空" in senti else "gray")
+        move = str(llm.get("异动解读", "") or "")
+        move_html = (f"<p style='background:#fff7e6;border-left:4px solid #f59e0b;"
+                     f"padding:10px 12px;border-radius:6px;margin:10px 0;'>"
+                     f"<b>单日异动解读（{y[asof]:.4f}%，{llm.get('异动方向','')}）：</b>"
+                     f"{move}</p>" if move else "")
         llm_card = f"""
 <div class="card"><h3>大模型信息修正（{llm.get('model','GLM')} · 有界±0.08）</h3>
 <p><b>债市情绪：</b><span style="color:{scolor};font-weight:bold">{senti}</span>
 &nbsp;|&nbsp;<b>信息质量：</b>{llm.get('信息质量','—')}
 &nbsp;|&nbsp;<b>命中快讯：</b>{len(news)} 条</p>
+{move_html}
 <p><b>信息要点：</b></p><ul>{pts}</ul>
 <p><b>修正理由：</b>{llm.get('理由','—')}</p>
 <details><summary>查看搜集到的快讯原文</summary>
@@ -385,6 +391,7 @@ padding:6px 12px;text-align:center}}th{{background:#f5f7fa}}</style></head><body
 <div class="card"><b>发出日：</b>{asof.date()}（日频sheet国债10Y最新完整日）
 &nbsp;|&nbsp;<b>特征口径：</b>{ymode}
 &nbsp;|&nbsp;<b>当日收盘：</b>{y[asof]:.4f}%
+&nbsp;|&nbsp;<b>较前日：</b>{(y[asof] - y.loc[:asof].iloc[-2]) * 100:+.1f}bp
 &nbsp;|&nbsp;<b>协议：</b>滚动756窗口/21脚本超参/四周期XGB+NN融合</div>
 <div class="card"><table><tr><th>周期</th><th>到期日</th><th>XGB下行概率</th>
 <th>XGB信号</th><th>XGB隐含点位</th><th>NN概率</th><th>融合概率</th>
