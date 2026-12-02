@@ -106,6 +106,10 @@ def export_pdf(html_path: Path | None = None, out_pdf: Path | None = None) -> Pa
         if not dst.exists() or dst.stat().st_size <= 1000:
             raise RuntimeError(f"PDF 生成失败（浏览器: {browser}）")
         shutil.copyfile(dst, out_pdf)
+    # HTML 快照同样按发出日命名留档（完整内容：信号表+LLM卡+曲线+因子解读）
+    dated_html = OUT / (f"时点预测曲线_{asof}.html" if asof
+                        else "时点预测曲线_dated.html")
+    shutil.copyfile(html_path, dated_html)
     return out_pdf
 
 
