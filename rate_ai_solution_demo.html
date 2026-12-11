@@ -169,6 +169,16 @@
     <div id="detail"></div>
   </div>
 
+  <!-- 收益率曲线预测扩展 -->
+  <div class="card">
+    <h2>收益率曲线预测扩展 <span class="tag">方案④ 详版 · 多期限方向 + 利差 + 蝶式 + 形态 regime + 前向隐含曲线</span></h2>
+    <div style="margin-bottom:10px">
+      <button class="btn" id="btnCurve">▶ 运行曲线预测</button>
+      <span style="font-size:12px;color:var(--dim);margin-left:10px">10 年期点位与 2026-12-09 实际输出对齐（h10 隐含 1.535 / h20 隐含 1.528），其余期限为示意</span>
+    </div>
+    <div id="curveOut"><div style="color:#556074;font-size:12px;padding:14px 0">待运行：将输出当前曲线、+10 日与 +20 日前向隐含曲线、形态概率与多期限信号表</div></div>
+  </div>
+
   <!-- 交互演示 -->
   <div class="card">
     <h2>交互演示 <span class="tag">演示数值为人工构造，真实版由现有管道换 label 训练产生</span></h2>
@@ -254,10 +264,12 @@ const SOLS=[
    ["复用资产","异动解读框架、事件评分体系"],
    ["预计工作量","依赖⑥的评分体系成熟"]]},
  {no:"④",nm:"曲线多目标",lay:"extend",cls:"extend",lt:"扩展",diff:"★★☆",
-  tgt:"1/3/5/10Y 各期限方向 + 蝶式形态",
-  ai:"多任务共享特征底座，一次训练多输出",
-  rows:[["复用资产","曲线族特征（蝶式 1-3-5 已在线）、四周期管道模式直接复制到多品种"],
-   ["价值","从“单点 10Y”升级为“整条曲线的导航图”"]]},
+  tgt:"1/3/5/7/10/30Y 各期限方向 + 利差 + 蝶式 + 形态 regime",
+  ai:"多任务共享特征底座一次训练多输出；形态概率直接服务策略配置",
+  rows:[["预测内容","各期限方向概率、期限利差（10Y-1Y）、蝶式形态（1/3/5）、牛陡/牛平/熊陡/熊平形态概率、前向隐含曲线"],
+   ["复用资产","曲线族特征（蝶式 1-3-5 已在线）、四周期管道模式、隐含点位射线逻辑"],
+   ["价值","从“单点 10Y”升级为“整条曲线的导航图”"],
+   ["交互演示","见下方『收益率曲线预测扩展』板块"]]},
  {no:"⑧",nm:"AI 研究员 Agent",lay:"new",cls:"new",lt:"新增",diff:"★★★",
   tgt:"日报生成 / 自然语言问答",
   ai:"数据 Agent（30/32 复用）→ 分析 Agent（SHAP 归因复用）→ 报告 Agent（HTML 管道复用）三 Agent 协作",
@@ -379,6 +391,96 @@ $("#btnSent").onclick=async function(){
     </svg>
     <div style="font-size:11.5px;color:var(--dim)">与“事后修正线”并存：同一份新闻，修正时用（有界±0.08），入模时用（时间戳防泄漏）。</div></div>`;
   sentRun=false;this.disabled=false;
+};
+
+/* ================= 演示三：收益率曲线预测扩展 ================= */
+const TENORS=["1Y","2Y","3Y","5Y","7Y","10Y","30Y"];
+const CURVE_NOW=[1.180,1.220,1.260,1.360,1.460,1.5368,1.820];
+const CURVE_D10=[1.175,1.215,1.250,1.350,1.448,1.535,1.800];
+const CURVE_D20=[1.168,1.208,1.220,1.345,1.400,1.528,1.770];
+const REGIMES=[["震荡（曲线大体不变）",0.31,"#D29922"],["牛平（长端下行更多）",0.27,"#3FB950"],
+ ["牛陡（短端下行更多）",0.22,"#58A6FF"],["熊陡（长端上行更多）",0.11,"#E5534B"],
+ ["熊平（短端上行更多）",0.09,"#B04A48"]];
+const CURVE_T=[["1年",1.180,1.175,1.168,0.64],["3年",1.260,1.250,1.220,0.58],
+ ["5年",1.360,1.350,1.345,0.61],["7年",1.460,1.448,1.400,0.55],
+ ["10年",1.5368,1.535,1.528,0.63],["30年",1.820,1.800,1.770,0.59]];
+function gradeCurve(p){return p>=0.75?["强烈看下行","g2"]:p>=0.60?["看下行","g2"]:
+ p>=0.40?["观望","g3"]:p>=0.25?["看上行","g4"]:["强烈看上行","g4"];}
+const sleepMs=ms=>new Promise(r=>setTimeout(r,ms));
+function curvePts(arr){
+  const x0=52,x1=530,y0=214,y1=22,v0=1.0,v1=1.9;
+  return arr.map((v,i)=>[x0+i*(x1-x0)/(arr.length-1), y0-(v-v0)/(v1-v0)*(y0-y1)]);
+}
+function lineOf(arr,color,dash){
+  const pts=curvePts(arr);
+  return `<polyline points="${pts.map(p=>p[0].toFixed(1)+","+p[1].toFixed(1)).join(" ")}"
+    fill="none" stroke="${color}" stroke-width="2" ${dash?`stroke-dasharray="6 4"`:""}/>
+    ${pts.map(p=>`<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="3" fill="${color}"/>`).join("")}`;
+}
+let curveRun=false;
+$("#btnCurve").onclick=async function(){
+  if(curveRun)return;curveRun=true;this.disabled=true;
+  const out=$("#curveOut");
+  // 网格与坐标
+  const y0=214,y1=22,v0=1.0,v1=1.9;
+  let grid="";
+  for(let v=1.0;v<=1.8001;v+=0.2){
+    const y=y0-(v-v0)/(v1-v0)*(y0-y1);
+    grid+=`<line x1="52" y1="${y.toFixed(1)}" x2="530" y2="${y.toFixed(1)}" stroke="#1B2438"/>
+      <text x="46" y="${(y+4).toFixed(1)}" text-anchor="end" fill="#556074" font-size="10"
+        font-family="Consolas">${v.toFixed(1)}</text>`;
+  }
+  const tl=TENORS.map((t,i)=>{const p=curvePts([0,1,2,3,4,5,6])[i];
+    return `<text x="${p[0].toFixed(1)}" y="232" text-anchor="middle" fill="#8A94A8"
+      font-size="11" font-family="Consolas">${t}</text>`;}).join("");
+  out.innerHTML=`<div class="fade">
+    <svg width="100%" viewBox="0 0 560 240" xmlns="http://www.w3.org/2000/svg">
+      ${grid}${tl}
+      <g id="cvNow"></g><g id="cv10"></g><g id="cv20"></g>
+    </svg>
+    <div style="font-size:12px;margin:2px 0 10px">
+      <span style="color:#D8DEE9">━ 当前</span>&nbsp;&nbsp;
+      <span style="color:#58A6FF">╌ +10日隐含</span>&nbsp;&nbsp;
+      <span style="color:#D4A017">╌ +20日隐含</span>&nbsp;&nbsp;
+      <span style="color:var(--dim)">（隐含点位射线同源逻辑）</span></div>
+    <div id="curveFactors"></div><div id="regimeBars"></div><div id="curveTable"></div></div>`;
+  document.querySelector("#cvNow").innerHTML=lineOf(CURVE_NOW,"#D8DEE9",false);
+  await sleepMs(500);
+  document.querySelector("#cv10").innerHTML=lineOf(CURVE_D10,"#58A6FF",true);
+  await sleepMs(500);
+  document.querySelector("#cv20").innerHTML=lineOf(CURVE_D20,"#D4A017",true);
+  await sleepMs(400);
+  // 利差与蝶式因子
+  const sprNow=((CURVE_NOW[5]-CURVE_NOW[0])*100).toFixed(1);
+  const spr20=((CURVE_D20[5]-CURVE_D20[0])*100).toFixed(1);
+  const flyNow=((CURVE_NOW[2]-(CURVE_NOW[0]+CURVE_NOW[5])/2)*100).toFixed(1);
+  document.querySelector("#curveFactors").innerHTML=`<table class="t">
+    <tr><th>形态因子</th><th>当前</th><th>+20日隐含</th><th>白话解读</th></tr>
+    <tr><td>期限利差（10Y-1Y）</td><td>${sprNow} bp</td><td>${spr20} bp</td>
+      <td>长短端利差基本不变，曲线形态延续</td></tr>
+    <tr><td>蝶式 1-3-5</td><td>${flyNow} bp</td><td>-4.0 bp</td>
+      <td>中段(3年)相对首尾略凸起回落，弯曲度小幅收敛</td></tr></table>`;
+  await sleepMs(400);
+  document.querySelector("#regimeBars").innerHTML=`<div style="font-size:13px;color:#fff;margin:12px 0 4px">
+    ◆ 曲线形态 regime 概率（未来20日）</div><div style="display:flex;flex-direction:column;gap:7px;margin-top:8px">
+    ${REGIMES.map(([nm,p,c])=>`<div style="display:grid;grid-template-columns:170px 1fr 80px;gap:9px;align-items:center;font-size:12px">
+      <span style="color:var(--dim);font-size:11.5px">${nm}</span>
+      <span class="bar"><i style="width:${p*100}%;background:${c}"></i></span>
+      <span style="font-family:var(--mono)">${(p*100).toFixed(0)}%</span></div>`).join("")}</div>`;
+  await sleepMs(400);
+  document.querySelector("#curveTable").innerHTML=`<div style="font-size:13px;color:#fff;margin:12px 0 4px">
+    ◆ 多期限信号表（方向：收益率下行=债涨）</div><table class="t">
+    <tr><th>期限</th><th>当前</th><th>+10日隐含</th><th>+20日隐含</th>
+      <th>下行概率</th><th>分级</th></tr>
+    ${CURVE_T.map(([t,n0,d10,d20,p])=>{const [g,gc]=gradeCurve(p);const chg=((d20-n0)*100).toFixed(1);
+      return `<tr><td><b>${t}</b></td><td>${n0.toFixed(3)}</td><td>${d10.toFixed(3)}</td>
+      <td>${d20.toFixed(3)} <span class="${chg<0?"dn":"up"}" style="font-size:11px">(${chg<0?"":"+"}${chg}bp)</span></td>
+      <td style="font-family:var(--mono)">${p.toFixed(2)}</td>
+      <td><span class="grade ${gc}">${g}</span></td></tr>`;}).join("")}</table>
+    <div style="font-size:11.5px;color:var(--dim);margin-top:6px">
+    演示数值。真实版：各期限独立对账台账，形态regime由利差/蝶式前向方向聚类得到；
+    10年期点位取自2026-12-09实际预测输出。</div>`;
+  curveRun=false;this.disabled=false;
 };
 
 renderFilters();renderMatrix("all");
