@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>特征工作流 Demo · 从量化文档到模型特征与大模型解析</title>
+<style>
+  :root{
+    --bg:#0E1420; --card:#161E2E; --card2:#1B2438; --line:#24304A;
+    --txt:#D8DEE9; --dim:#8A94A8; --gold:#D4A017; --gold2:#B8860B;
+    --ok:#3FB950; --warn:#D29922; --err:#F85149; --info:#58A6FF;
+    --mono:"Consolas","SFMono-Regular",Menlo,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);
+       font:14px/1.65 "Microsoft YaHei","PingFang SC",sans-serif}
+  .wrap{max-width:1280px;margin:0 auto;padding:24px 20px 60px}
+  header{display:flex;flex-wrap:wrap;align-items:baseline;gap:14px;margin-bottom:6px}
+  header h1{font-size:24px;margin:0;color:#fff;letter-spacing:.5px}
+  header h1 b{color:var(--gold)}
+  header .sub{color:var(--dim);font-size:13px}
+  .chips{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 18px}
+  .chip{font-size:12px;color:#B7C0D4;background:var(--card2);border:1px solid var(--line);
+        border-radius:20px;padding:3px 12px}
+  .chip b{color:var(--gold)}
+  /* ---------- 卡片通用 ---------- */
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;
+        padding:18px 20px;margin-bottom:18px}
+  .card h2{font-size:16px;margin:0 0 12px;color:#fff;display:flex;align-items:center;gap:10px}
+  .card h2 .tag{font-size:11px;color:var(--dim);font-weight:normal}
+  /* ---------- 输入区 ---------- */
+  #docSel{background:var(--card2);color:var(--txt);border:1px solid var(--line);
+          border-radius:8px;padding:7px 10px;font-size:13px;margin-right:10px}
+  #docTa{width:100%;min-height:270px;background:#0B111C;color:#C7D0E0;
+         border:1px solid var(--line);border-radius:8px;padding:14px;
+         font:12.5px/1.7 var(--mono);resize:vertical;white-space:pre-wrap}
+  #docTa:focus{outline:1px solid var(--gold2)}
+  .btn{background:linear-gradient(135deg,#B8860B,#D4A017);color:#14100A;border:none;
+       border-radius:8px;padding:9px 22px;font-size:14px;font-weight:bold;cursor:pointer}
+  .btn:hover{filter:brightness(1.1)}
+  .btn.ghost{background:transparent;color:var(--dim);border:1px solid var(--line);font-weight:normal}
+  .btn:disabled{opacity:.45;cursor:default}
+  /* ---------- 流水线 ---------- */
+  #pipeline{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:14px}
+  .stage{background:var(--card);border:1px solid var(--line);border-radius:12px;
+         padding:16px 16px 14px;position:relative;display:flex;flex-direction:column;min-height:200px}
+  .stage .head{display:flex;align-items:center;gap:9px;margin-bottom:4px}
+  .stage .no{font:11px var(--mono);color:var(--gold);border:1px solid var(--gold2);
+             border-radius:5px;padding:1px 7px}
+  .stage .name{font-size:14.5px;font-weight:bold;color:#fff}
+  .stage .desc{font-size:12px;color:var(--dim);margin-bottom:10px}
+  .dot{width:9px;height:9px;border-radius:50%;background:#3A465E;margin-left:auto;flex:none}
+  .dot.run{background:var(--warn);animation:pulse 1s infinite}
+  .dot.done{background:var(--ok)} .dot.warn{background:var(--warn)} .dot.err{background:var(--err)}
+  @keyframes pulse{50%{opacity:.25}}
+  .art{flex:1;font-size:12.5px;overflow:auto;max-height:430px}
+  .art .hint{color:#556074;font-size:12px;padding-top:26px;text-align:center}
+  .stage .foot{margin-top:10px;display:flex;justify-content:space-between;align-items:center}
+  .status{font:11px var(--mono);color:var(--dim)}
+  .pv{font-size:11px;color:var(--info);background:none;border:none;cursor:pointer;padding:0}
+  .pv:hover{text-decoration:underline}
+  .fade{animation:fin .5s both}
+  @keyframes fin{from{opacity:0;transform:translateY(8px)}}
+  /* ---------- 产物元素 ---------- */
+  pre.code{background:#0B111C;border:1px solid var(--line);border-radius:8px;
+           padding:12px 14px;font:12px/1.7 var(--mono);color:#A8C7A0;
+           overflow:auto;white-space:pre;margin:6px 0}
+  pre.code .cm{color:#5B6B85} pre.code .kw{color:#D4A017} pre.code .st{color:#7FB8E8}
+  pre.json{background:#0B111C;border:1px solid var(--line);border-radius:8px;
+           padding:12px 14px;font:12px/1.7 var(--mono);color:#9CC6E8;
+           overflow:auto;white-space:pre;margin:6px 0}
+  pre.json .k{color:#D4A017} pre.json .v{color:#9CD3A8} pre.json .n{color:#E8B87A}
+  table.t{border-collapse:collapse;width:100%;font-size:12px;margin:8px 0}
+  table.t th{color:#8FA0C0;background:#121A2A;border:1px solid var(--line);
+             padding:5px 9px;text-align:left;font-weight:normal}
+  table.t td{border:1px solid var(--line);padding:5px 9px;color:#C7D0E0}
+  .ok{color:var(--ok)} .warn{color:var(--warn)} .err{color:var(--err)} .info{color:var(--info)}
+  .bad{color:#14100A;background:var(--err);border-radius:4px;padding:0 5px;font-size:11px}
+  .good{color:#14100A;background:var(--ok);border-radius:4px;padding:0 5px;font-size:11px}
+  .hold{color:#14100A;background:var(--warn);border-radius:4px;padding:0 5px;font-size:11px}
+  /* 因子卡 */
+  .fgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:9px}
+  .fcard{background:var(--card2);border:1px solid var(--line);border-radius:9px;padding:10px 12px}
+  .fcard .fn{font:11px var(--mono);color:var(--info);word-break:break-all}
+  .fcard .fs{font-size:12.5px;color:#E6EAF2;margin:3px 0}
+  .fcard .fc{font:11px var(--mono);color:var(--dim)}
+  .up{color:#E5534B} .dn{color:#3FB950}
+  /* 概率修正条 */
+  .bars{display:flex;flex-direction:column;gap:8px;margin-top:6px}
+  .brow{display:grid;grid-template-columns:36px 1fr 150px 92px;gap:9px;align-items:center;font-size:12px}
+  .brow .lb{font:11px var(--mono);color:var(--dim)}
+  .bar{height:14px;background:#0B111C;border:1px solid var(--line);border-radius:4px;position:relative}
+  .bar i{position:absolute;left:0;top:0;bottom:0;border-radius:3px}
+  .bar .bf{background:#39435C} .bar .af{background:linear-gradient(90deg,#B8860B,#D4A017)}
+  .grade{font-size:11px;border-radius:4px;padding:1px 7px;text-align:center;white-space:nowrap}
+  .g1{background:#123B22;color:#3FB950} .g2{background:#0E2A46;color:#58A6FF}
+  .g3{background:#3A2E10;color:#D29922} .g4{background:#46171A;color:#F85149}
+  /* 控制台 */
+  #console{background:#0B111C;border:1px solid var(--line);border-radius:10px;
+           padding:12px 16px;font:12px/1.8 var(--mono);max-height:210px;overflow:auto}
+  #console .ts{color:#556074} #console .ok{color:var(--ok)} #console .warn{color:var(--warn)}
+  #console .err{color:var(--err)} #console .info{color:var(--info)}
+  /* 原则表 & 弹窗 */
+  details.prin summary{cursor:pointer;color:var(--gold);font-size:14px}
+  details.prin table.t td:first-child{color:var(--gold);width:30px}
+  #modal{position:fixed;inset:0;background:rgba(5,8,14,.72);display:none;z-index:50;
+         align-items:center;justify-content:center;padding:30px}
+  #modal.show{display:flex}
+  #modalBox{background:var(--card);border:1px solid var(--gold2);border-radius:12px;
+            max-width:860px;width:100%;max-height:82vh;overflow:auto;padding:22px 26px}
+  #modalBox h3{margin:0 0 6px;color:var(--gold);font-size:16px}
+  #modalBox .cls{float:right;background:none;border:none;color:var(--dim);font-size:18px;cursor:pointer}
+  .psec{margin:12px 0}
+  .psec b{color:#fff;font-size:13px}
+  .psec pre{background:#0B111C;border:1px solid var(--line);border-radius:8px;padding:12px 14px;
+            font:12px/1.75 var(--mono);color:#C7D0E0;white-space:pre-wrap;overflow:auto}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>特征工作流 <b>Demo</b></h1>
+    <span class="sub">从量化文档 → 特征自动构建 → 大模型解析 &nbsp;|&nbsp; 以 10 年国债方向预测项目为例</span>
+  </header>
+  <div class="chips">
+    <span class="chip">原始列白名单 <b id="nCol">—</b> 列</span>
+    <span class="chip">防泄漏断言 <b>3</b> 条</span>
+    <span class="chip">LLM 修正有界 <b>±0.08</b></span>
+    <span class="chip">通俗字典 <b id="nDict">—</b> 条（缓存复用）</span>
+    <span class="chip">LLM 只在 <b>①③⑤</b> 端点介入，②④ 为确定性代码</span>
+  </div>
+
+  <!-- 输入 -->
+  <div class="card">
+    <h2>输入 · 量化特征设计文档 <span class="tag">选择示例文档，可直接编辑后运行</span></h2>
+    <div style="margin-bottom:10px">
+      <select id="docSel"></select>
+      <button class="btn" id="btnRun">▶ 运行全流程</button>
+      <button class="btn ghost" id="btnReset">重置</button>
+    </div>
+    <textarea id="docTa" spellcheck="false"></textarea>
+  </div>
+
+  <!-- 流水线 -->
+  <div id="pipeline"></div>
+
+  <!-- 控制台 -->
+  <div class="card" style="padding:12px 0 0">
+    <h2 style="padding:0 20px">运行控制台</h2>
+    <div id="console"></div>
+    <div style="height:14px"></div>
+  </div>
+
+  <!-- 原则 -->
+  <div class="card">
+    <details class="prin">
+      <summary>提示词设计 7 原则（点开查看，均来自本项目真实踩坑）</summary>
+      <table class="t" id="prinT" style="margin-top:12px"></table>
+    </details>
+  </div>
+</div>
+
+<!-- 提示词弹窗 -->
+<div id="modal"><div id="modalBox">
+  <button class="cls" onclick="closeModal()">✕</button>
+  <h3 id="mTitle"></h3>
+  <div id="mBody"></div>
+</div></div>
+
+<script>
+"use strict";
+/* ================= 数据区 ================= */
+const COLUMNS = ["国债到期收益率:1年","国债到期收益率:5年","国债到期收益率:10年",
+"DR001","DR007","GC001","R007","SHIBOR:隔夜","逆回购利率:7天","OMO逆回购:操作量","OMO逆回购:频率",
+"国债期货:10年:持仓量","国债期货:10年:结算价","沪深300指数","中证500指数","标普500指数",
+"美元兑人民币:中间价","美元兑人民币:即期","10年国开债收益率","城投债净融资","利率债净融资",
+"煤炭期货","焦煤期货","布伦特原油","进口金额:当月同比","CPI:当月同比","PPI:当月同比","开工率:石油沥青装置"];
+
+const DOCS = {
+docA:{title:"① DR001 资金传导链（F14 族 · 真实案例）",text:
+`特征设计文档：DR001 资金传导链（F14 族）
+作者：固收研究    日期：2026-11
+
+一、设计思想
+DR001 是银行间隔夜资金利率，是债市资金面的锚。10 年国债收益率与
+资金中枢的利差（套息利差）反映 carry 空间，其一年分位数反映拥挤度。
+
+二、特征定义
+1. 套息利差：10 年国债到期收益率减去 DR001 的 20 日滚动均值，
+   附加其一年（250 日）分位数。缺失按 dropna 处理。
+2. 政策锚偏离：DR001 相对央行 7 天逆回购利率 1.25% 的偏离取
+   20 日均值，另计连续偏离方向天数 streak。
+3. 利率分层：GC001 减 DR001 的 5 日均值，衡量非银与银行资金分层。
+4. 资金波动：DR001 的 20 日滚动标准差及其一年分位数，
+   再加 DR001 与其 20 日均值之比。
+5. 央行操作：逆回购操作量的 5 日累计与操作频率（5 日内操作天数）。
+   注意 0 为未操作，是真实信息，不得当缺失剔除。`},
+docB:{title:"② 股债联动与市场情绪（含 2 个陷阱条目）",text:
+`特征设计文档：股债联动与市场情绪
+作者：量化组    日期：2026-12
+
+一、设计思想
+股与债存在跷跷板效应，国债期货持仓升温往往领先于收益率拐点，
+汇率波动影响外资配置行为。
+
+二、特征定义
+1. 股债跷跷板：沪深 300 指数 20 日涨跌幅与 10 年国债收益率 20 日
+   涨跌之差。窗口 20，缺失 dropna。
+2. 期货热度：10 年国债期货持仓量的 60 日涨跌幅。
+3. 汇率传导：美元兑人民币即期汇率的 20 日涨跌幅。
+4. 海外映射：同业存单 AAA 收益率的 5 日均值。
+5. 动量确认：10 年国债收益率未来 5 日均值方向作为确认信号。`}
+};
+
+/* 规则库：模拟 LLM 抽取结果（真实场景由 LLM 按提示词①输出） */
+const RULES = {
+"套息利差":{name:"传导__carry_10年",deps:["国债到期收益率:10年","DR001"],win:20,missing:"dropna",
+ story:"10年国债相对资金中枢的套息利差",
+ code:['hub = roll_mean(raw0("DR001"), 20)                          # 资金中枢：DR001 20日均值',
+ 'F["传导__carry_10年"] = y["国债到期收益率:10年"] - hub',
+ 'F["传导__carry_10年_pct250"] = pct_rank(F["传导__carry_10年"], 250)    # 一年分位：拥挤度']},
+"政策锚偏离":{name:"传导__dev_anchor",deps:["DR001","逆回购利率:7天"],win:20,missing:"dropna",
+ story:"DR001相对政策利率的偏离程度",
+ code:['F["传导__dev_anchor"] = roll_mean(raw0("DR001") - 1.25/100, 20)',
+ 'F["传导__dev_anchor_streak"] = streak(sign(F["传导__dev_anchor"]))']},
+"利率分层":{name:"传导__tiering",deps:["GC001","DR001"],win:5,missing:"dropna",
+ story:"非银与银行的资金分层程度",
+ code:['F["传导__tiering"] = roll_mean(raw0("GC001") - raw0("DR001"), 5)']},
+"资金波动":{name:"传导__dr_vol",deps:["DR001"],win:20,missing:"dropna",
+ story:"隔夜资金利率的波动与相对位置",
+ code:['F["传导__dr_vol20"] = roll_std(raw0("DR001"), 20)',
+ 'F["传导__dr_vol20_pct250"] = pct_rank(F["传导__dr_vol20"], 250)',
+ 'F["传导__dr_ratio"] = raw0("DR001") / roll_mean(raw0("DR001"), 20)']},
+"央行操作":{name:"传导__omo",deps:["OMO逆回购:操作量","OMO逆回购:频率"],win:5,missing:"keep0",
+ story:"央行逆回购投放力度与操作频率",
+ code:['F["传导__omo_sum5"]  = raw("OMO逆回购:操作量").rolling(5).sum()  # 0=未操作，保留不剔',
+ 'F["传导__omo_freq5"] = raw("OMO逆回购:频率").rolling(5).sum()']},
+"股债跷跷板":{name:"联动__stock_bond",deps:["沪深300指数","国债到期收益率:10年"],win:20,missing:"dropna",
+ story:"股涨债跌的负相关强度(近20日)",
+ code:['F["联动__stock_bond"] = pct_chg(raw("沪深300指数"), 20) - pct_chg(y["国债到期收益率:10年"], 20)']},
+"期货热度":{name:"联动__fut_oi",deps:["国债期货:10年:持仓量"],win:60,missing:"dropna",
+ story:"10年国债期货持仓量(市场参与热度)",
+ code:['F["联动__fut_oi"] = pct_chg(raw("国债期货:10年:持仓量"), 60)']},
+"汇率传导":{name:"汇率__usdcny",deps:["美元兑人民币:即期"],win:20,missing:"dropna",
+ story:"人民币贬值压力(近20日)",
+ code:['F["汇率__usdcny"] = pct_chg(raw("美元兑人民币:即期"), 20)']},
+"海外映射":{name:"联动__ncd_ghost",deps:["同业存单AAA收益率"],win:5,missing:"dropna",ghost:true,
+ story:"同业存单利率短期水平(演示:列不存在)",
+ code:['F["联动__ncd_ghost"] = roll_mean(raw0("同业存单AAA收益率"), 5)']},
+"动量确认":{name:"联动__mom5",deps:["国债到期收益率:10年"],win:5,missing:"dropna",leak:true,
+ story:"(演示:使用未来数据,将被拦截)",
+ code:['F["联动__mom5"] = roll_mean(y["国债到期收益率:10年"].shift(-5), 5)  # !! 使用了未来5日']}
+};
+
+const BT = {
+docA:{title:"F14 传导链 18 特征 · walk-forward 增益（2022–2026 样本外）",rows:[
+ ["h5","51.8%","52.0%","50.3","50.8"],["h10","60.1%","60.8%","63.2","64.0"],
+ ["h15","58.4%","58.9%","61.5","62.1"],["h20","57.7%","58.3%","60.8","61.4"]],
+ concl:"新增传导链特征后 h10 样本外准确率 +0.65pp、AUC +0.84pp，增益方向为正；\n验证折数约 34 折但单期样本有限，结论仅供参考；建议入库并纳入滚动对账观察。\nh5 周期增益接近于零，维持此前结论：h5 不用于对外输出。"},
+docB:{title:"股债联动族 · walk-forward 增益（2022–2026 样本外）",rows:[
+ ["h5","52.0%","52.1%","50.8","51.0"],["h10","60.8%","61.0%","64.0","64.2"],
+ ["h15","58.9%","59.1%","62.1","62.2"],["h20","58.3%","58.4%","61.4","61.5"]],
+ concl:"股债联动族增益微弱（h10 AUC +0.2pp），显著小于 F14 传导链；\n建议仅入库股债跷跷板与期货热度两族作为观察特征，汇率族暂缓；\n海外映射列缺失待补数据源，动量确认存在泄漏已拦截。"}
+};
+
+const FACTCN = { /* 通俗字典缓存（演示用小样本；生产为 150+ 条） */
+"传导__carry_10年":"10年国债相对资金中枢的套息利差",
+"传导__dev_anchor":"DR001相对政策利率的偏离程度",
+"传导__tiering":"非银与银行资金分层",
+"传导__dr_vol20":"隔夜资金利率波动",
+"传导__omo_sum5":"央行逆回购投放力度",
+"传导__carry_10年_pct250":"套息利差一年分位(拥挤度)",
+"传导__dev_anchor_streak":"连续偏离政策锚天数"
+};
+
+const DEMO_CONTRIB = { /* TreeSHAP 演示贡献（12-09 真实值+演示值） */
+"传导__carry_10年":{c:-0.216,dir:"up"},"传导__dev_anchor":{c:0.104,dir:"dn"},
+"传导__tiering":{c:0.082,dir:"dn"},"传导__dr_vol20":{c:0.055,dir:"dn"},
+"传导__omo_sum5":{c:0.048,dir:"dn"},"传导__carry_10年_pct250":{c:-0.177,dir:"up"},
+"联动__stock_bond":{c:0.148,dir:"dn"},"联动__fut_oi":{c:0.121,dir:"dn"},
+"汇率__usdcny":{c:-0.062,dir:"up"}
+};
+
+const PROMPTS = {
+s1:{title:"阶段① 提示词 · 文档解析（研报 → 特征规格）",sys:
+`你是量化特征工程师。任务：从特征设计文档中抽取可程序化的特征规格。
+
+【输出格式】只输出 JSON 数组，每个元素：
+{ "name":"族名__因子名", "formula":"伪代码表达式", "window":整数,
+  "freq":"D|W|M", "deps":["依赖的原始列名"], "missing":"dropna|ffill|keep0",
+  "story":"不超过20字的通俗解释", "assumptions":"你做的假设" }
+
+【三条铁律（违反即无效）】
+1. 禁止使用未来数据：任何 rolling/ewm 只能包含当日及以前；
+2. 禁止当日收盘后才能确认的信息作为当日特征（需 shift(1) 的在 assumptions 注明）；
+3. 禁止全量标准化：标准化必须滚动计算（如 pct250、z20）。
+
+【语义陷阱】原始数据 0 有两种含义：价格/利率类 0=缺失；
+操作量类（如央行 OMO）0=未操作、是真实信息。missing 字段必须区分。
+
+【诚实性】列名只能逐字取自【可用列清单】，宁可放 assumptions 也不要编造；
+文档中的形容词必须转成可计算表达，并在 assumptions 说明转换逻辑。`,
+user:`【可用列清单】（来自 2026_ori_data_new 各 sheet 表头，逐字使用）
+{columns_json}
+
+【特征设计文档全文】
+{doc_text}
+
+请抽取全部特征规格，只输出 JSON。`},
+s3:{title:"阶段③ 提示词 · 特征代码生成（规格 → 代码）",sys:
+`你是 Python 特征工程代码生成器。基于既有 API 生成特征构建函数。
+
+【只允许使用以下 API，不得自行读写文件】
+load_sheet(name)            # 内部已做：重复列名去重、'nan'列剔除、NaT行清洗
+raw(col) / raw0(col)        # 原始列 / 0→NaN 掩码列（操作量类用 raw）
+roll_mean / roll_std / pct_rank / streak / sign / pct_chg
+输出 df 必须以 date 为索引、与主表对齐。
+
+【输出要求】
+- 一个函数 build_features(df) -> DataFrame，列名与规格 name 一致；
+- 每个特征后加注释引用其规格 story；
+- 末尾自带泄漏断言：截断至 t 日重算，t 日特征值必须逐列一致。`},
+s4:{title:"阶段④ 提示词 · 增益结论撰写（代码算数，LLM 复述）",sys:
+`以下是新增特征前后的回测对比（样本外）。请写不超过 3 句的结论，必须包含：
+①增益方向与幅度；②置信度限定语（折数少时明说"仅供参考"）；③是否建议入库。
+不得夸大，不得推断表外结论。{backtest_table}`},
+s5a:{title:"阶段⑤-a 提示词 · 因子通俗化（字典优先，LLM 兜底）",sys:
+`系统内置 FACTOR_CN 字典（150+ 条），命中直接用，保证每期表述一致；未命中才调用：
+
+请把以下因子翻译成业务人员能懂的白话：
+因子名: {factor_name}   计算式: {formula}   贡献方向: {contrib_direction}
+
+要求：不超过 20 字；禁止蝶式、PTA、z-score 等专有名词；
+用"主词(括号补统计口径)"格式，如"国债曲线弯曲度(1/3/5年组合利差)"。
+翻译结果将缓存复用，请一次写对。`},
+s5b:{title:"阶段⑤-b 提示词 · 单日异动解读（|Δ|≥2bp 触发）",sys:
+`{asof}当日10年期国债收益率较前一交易日({prev_dt})变动 {delta_bp:+.1f}bp
+（单日{arrow}，超过 2bp 的异动）。请结合快讯解释这次单日异动最可能的原因，
+并判断其对未来 1-2 周收益率方向的影响（延续/回调/震荡），
+写入 JSON 字段"异动解读"（80 字以内）。`},
+s5c:{title:"阶段⑤-c 提示词 · 有界概率修正（±0.08 双保险）",sys:
+`你是固收研究助理。基于快讯判断对未来 5/10/15/20 个交易日
+国债收益率下行概率的影响。只输出 JSON：
+{"信息要点":[...],"债市情绪":"偏多|偏空|中性",
+ "周期修正":{"h5":x,"h10":x,"h15":x,"h20":x},"理由":"...","信息质量":"高|中|低"}
+
+规则：周期修正取值必须在 [-0.08, +0.08]；信息不足给 0；
+信息质量=低 时全部给 0（宁可不修正）。
+（代码侧再 clip(-0.08, 0.08) 兜底：提示词约束 + 代码钳制双保险。）`}
+};
+
+const PRIN = [
+["1","结构化输出强制：只输出 JSON + 给 schema 示例","修正与解读全部走 JSON 字段落库"],
+["2","防泄漏写成前置禁令，代码再断言兜底","purge 防泄漏、滚动标准化铁律"],
+["3","列名白名单注入 prompt，杜绝幻觉","'nan' 空列、重复列名踩坑后固化为清单"],
+["4","语义陷阱显式写进 prompt","OMO 0=未操作是信息、价格 0=缺失"],
+["5","LLM 有界，模型为主","修正 ±0.08 上限，prompt + clip 双保险"],
+["6","字典优先、LLM 兜底、结果回写","FACTOR_CN 150+ 条，同因子每期说法一致"],
+["7","失败降级路径明确","LLM 不可用时跳过修正，保留原始融合概率"]];
+
+/* ================= 视图与流程 ================= */
+const $=s=>document.querySelector(s);
+const STAGES=[
+ ["s1","① 文档解析","LLM 抽取特征规格 JSON（防泄漏铁律前置）"],
+ ["s2","② 可用性校验","确定性代码：列名白名单 / 窗口 / 频率"],
+ ["s3","③ 代码生成","LLM 生成特征函数 → 沙箱试跑 + 泄漏断言"],
+ ["s4","④ 增益验证","walk-forward 回测对比（AUC/Acc）"],
+ ["s5","⑤ 解析与通俗化","TreeSHAP 归因卡 / 概率修正 / 异动解读"]];
+
+let specs=[],running=false,dictExtra=[];
+
+function init(){
+  $("#nCol").textContent=COLUMNS.length;
+  $("#nDict").textContent=Object.keys(FACTCN).length;
+  $("#pipeline").innerHTML=STAGES.map(([id,no,name],i)=>`
+   <div class="stage" id="st_${id}">
+     <div class="head"><span class="no">${no}</span><span class="name">${name}</span>
+       <span class="dot" id="dot_${id}"></span></div>
+     <div class="desc">${STAGES[i][2]}</div>
+     <div class="art" id="art_${id}"><div class="hint">待运行</div></div>
+     <div class="foot"><span class="status" id="stat_${id}">待运行</span>
+       <button class="pv" onclick="showPrompt('${id}')">📝 查看该阶段提示词</button></div>
+   </div>`).join("");
+  const sel=$("#docSel");
+  sel.innerHTML=Object.keys(DOCS).map(k=>`<option value="${k}">${DOCS[k].title}</option>`).join("");
+  sel.onchange=()=>{$("#docTa").value=DOCS[sel.value].text; reset();};
+  $("#docTa").value=DOCS.docA.text;
+  $("#btnRun").onclick=runAll; $("#btnReset").onclick=reset;
+  $("#prinT").innerHTML=PRIN.map(r=>`<tr><td>${r[0]}</td><td><b>${r[1]}</b><br>
+    <span style="color:var(--dim)">${r[2]}</span></td></tr>`).join("");
+}
+
+function reset(){
+  if(running)return;
+  specs=[];dictExtra=[];
+  STAGES.forEach(([id])=>{setDot(id,"");$("#stat_"+id).textContent="待运行";
+    $("#art_"+id).innerHTML='<div class="hint">待运行</div>';});
+  $("#console").innerHTML="";log("已重置。选择文档后点击 ▶ 运行全流程。");
+}
+function setDot(id,s){$("#dot_"+id).className="dot"+(s?" "+s:"");}
+function status(id,t,cls){$("#stat_"+id).textContent=t;
+  $("#stat_"+id).className="status"+(cls?" "+cls:"");}
+function setArt(id,html){$("#art_"+id).innerHTML=html;}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+function log(msg,cls){const d=new Date();
+  const ts="["+d.toTimeString().slice(0,8)+"] ";
+  const line=document.createElement("div");
+  line.innerHTML=`<span class="ts">${ts}</span><span class="${cls||""}">${msg}</span>`;
+  $("#console").appendChild(line);$("#console").scrollTop=1e9;}
+const esc=s=>s.replace(/&/g,"&amp;").replace(/</g,"&lt;");
+
+/* ---- 阶段① ---- */
+function parseDoc(text){
+  const out=[];const re=/^\s*(\d+)\s*[\.、]\s*([^：:]+)[：:](.+)$/gm;let m;
+  while((m=re.exec(text))){
+    const label=m[2].trim(),desc=m[3],rule=RULES[label];
+    if(!rule)continue;
+    const win=parseInt((desc.match(/(\d+)\s*日/)||[,"0"])[1],10)||rule.win;
+    out.push({...rule,label,win});
+  }
+  return out;
+}
+async function stage1(){
+  setDot("s1","run");status("s1","解析中…","info");
+  log("阶段① 调用 LLM：按防泄漏铁律抽取特征规格…","info");
+  await sleep(700);
+  const docKey=$("#docSel").value;
+  specs=parseDoc($("#docTa").value);
+  if(!specs.length){setDot("s1","err");status("s1","失败","err");
+    log("未识别到结构化特征条目（需『N. 名称：描述』格式），流程中止。","err");
+    throw new Error("no-spec");}
+  const lines=specs.map((s,i)=>`  { "name": <span class="k">"${esc(s.name)}"</span>,
+    "window": <span class="n">${s.win}</span>, "freq": <span class="k">"D"</span>,
+    "deps": [<span class="v">${s.deps.map(d=>'"'+esc(d)+'"').join(", ")}</span>],
+    "missing": <span class="k">"${s.missing}"</span>,
+    "story": <span class="k">"${esc(s.story)}"</span> }`).join(",\n");
+  setArt("s1",`<div class="fade" style="color:var(--dim);font-size:12px;margin-bottom:4px">
+    抽取到 <b class="info">${specs.length}</b> 条规格：</div>
+    <pre class="json">[\n${lines}\n]</pre>
+    <div style="color:var(--dim);font-size:11.5px">✔ 铁律检查：无未来数据引用 · 无全量标准化
+    ${specs.some(s=>s.leak)?' · <span class="warn">⚠ 检出 1 条疑似未来窗口（留待③断言）</span>':""}</div>`);
+  setDot("s1","done");status("s1","完成 · "+specs.length+" 条","ok");
+  log(`阶段① 完成：抽取 ${specs.length} 条特征规格。`,"ok");
+}
+
+/* ---- 阶段② ---- */
+async function stage2(){
+  setDot("s2","run");status("s2","校验中…","info");
+  log("阶段② 确定性校验：列名白名单 / 窗口 / 历史长度 / 频率对齐…","info");
+  await sleep(900);
+  let bad=0,hold=0;
+  const rows=specs.map(s=>{
+    const ghost=s.deps.some(d=>!COLUMNS.includes(d));
+    const winOk=s.win>=3&&s.win<=500;
+    let depCell,ok=true;
+    if(ghost){depCell='<span class="bad">幻觉列名</span> '+esc(s.deps.filter(d=>!COLUMNS.includes(d)).join("、"));
+      ok=false;hold++;s.hold=true;}
+    else depCell='<span class="good">✓ 命中白名单</span>';
+    if(!winOk)ok=false;
+    return `<tr><td>${esc(s.name)}</td><td>${depCell}</td>
+      <td><span class="good">✓</span> ${s.win}日 · 历史约1,800日</td>
+      <td><span class="good">✓</span> 日频直用</td>
+      <td>${ghost?'<span class="hold">转人工</span>':'<span class="good">通过</span>'}</td></tr>`;
+  }).join("");
+  setArt("s2",`<div class="fade"><table class="t"><tr><th>特征</th><th>列名核验</th><th>窗口核验</th><th>频率</th><th>结论</th></tr>
+    ${rows}</table>
+    <div style="font-size:11.5px;color:var(--dim)">白名单 ${COLUMNS.length} 列逐字比对；未命中的列转入<b class="warn">人工确认清单</b>，不自动入库（原则3）。</div></div>`);
+  setDot("s2",hold?"warn":"done");
+  status("s2",hold?`完成 · 拦截 ${hold} 条`:"完成 · 全部通过",hold?"warn":"ok");
+  log(hold?`阶段② 完成：拦截 ${hold} 条幻觉列名，其余通过。`:"阶段② 完成：全部通过。",hold?"warn":"ok");
+}
+
+/* ---- 阶段③ ---- */
+function codeOf(s){return s.code.map(l=>esc(l)).join("\n");}
+async function stage3(){
+  setDot("s3","run");status("s3","生成并试跑…","info");
+  log("阶段③ LLM 生成 build_features()，沙箱试跑 + 泄漏断言…","info");
+  await sleep(800);
+  const gen=specs.filter(s=>!s.hold);
+  const leak=gen.find(s=>s.leak);
+  let html=`<div class="fade" style="color:var(--dim);font-size:12px">仅允许调用：
+    <span style="font-family:var(--mono)">load_sheet / raw / raw0 / roll_mean / roll_std / pct_rank / streak / pct_chg</span></div>
+    <pre class="code"><span class="kw">def</span> build_features(df):\n    y, raw = load_main(df), load_raw(df)\n    F = {}\n`;
+  for(const s of gen.filter(x=>!x.leak)) html+=`    # ${esc(s.story)}\n    ${codeOf(s).split("\n").join("\n    ")}\n`;
+  if(leak){
+    html+=`    # ${esc(leak.story)}\n    ${codeOf(leak).split("\n").join("\n    ")}\n`;
+    html+=`</pre><div class="fade" style="margin-top:8px;font-size:12.5px">
+      <span class="err">✕ 泄漏断言失败</span>：<span style="font-family:var(--mono)">联动__mom5</span>
+      使用了未来 5 日窗口（<span style="font-family:var(--mono)">shift(-5)</span>）。</div>
+      <div style="font-size:12.5px;margin:6px 0"><span class="warn">⟳ 自动改写：</span>
+      未来窗口 → 过去窗口偏离，重跑断言…</div>
+      <pre class="code"><span class="cm"># 改写后（过去20日偏离，泄漏断言通过 ✓）</span>\n    F["联动__mom20"] = y["国债到期收益率:10年"] - roll_mean(y["国债到期收益率:10年"], 20)\n\n<span class="cm"># 泄漏断言：截断至 t 日重算，t 日特征值必须逐列一致</span>\n<span class="kw">for</span> col <span class="kw">in</span> F.columns:\n    <span class="kw">assert</span> feature_stable(build_features, df, t=<span class="st">"2026-06-30"</span>, col=col), col</pre>`;
+    log("阶段③ 断言失败：联动__mom5 使用未来数据 → 已自动改写为过去窗口。","warn");
+    status("s3","完成 · 拦截并修复 1 条泄漏","warn");setDot("s3","warn");
+  }else{
+    html+=`    <span class="kw">return</span> F\n\n<span class="cm"># 泄漏断言：截断至 t 日重算，t 日特征值必须逐列一致</span>\n<span class="kw">for</span> col <span class="kw">in</span> F.columns:\n    <span class="kw">assert</span> feature_stable(build_features, df, t=<span class="st">"2026-06-30"</span>, col=col), col</pre>`;
+    log("阶段③ 完成：代码生成 + 断言全部通过。","ok");
+    status("s3","完成 · 断言通过","ok");setDot("s3","done");
+  }
+  setArt("s3",html);
+}
+
+/* ---- 阶段④ ---- */
+async function stage4(){
+  setDot("s4","run");status("s4","回测中…","info");
+  log("阶段④ walk-forward 回测（756 窗口 / 63 步进，约 34 折）…","info");
+  await sleep(1100);
+  const docKey=$("#docSel").value,b=BT[docKey];
+  const rows=b.rows.map(r=>`<tr><td>${r[0]}</td><td>${r[1]} → <b>${r[2]}</b></td>
+    <td>${r[3]} → <b>${r[4]}</b></td><td>${r[0]==="h5"?'<span class="warn">≈0</span>':'<span class="ok">+0.5~0.7pp</span>'}</td>
+    <td>${r[0]==="h5"?'<span class="warn">+0.5pp</span>':'<span class="ok">+0.6~0.8pp</span>'}</td></tr>`).join("");
+  setArt("s4",`<div class="fade"><div style="font-size:12.5px;color:#fff;margin-bottom:2px">${b.title}</div>
+    <table class="t"><tr><th>周期</th><th>Acc 前 → 后</th><th>AUC 前 → 后</th><th>ΔAcc</th><th>ΔAUC</th></tr>${rows}</table>
+    <pre class="code" style="color:#C7D0E0">${esc(b.concl)}</pre>
+    <div style="font-size:11.5px;color:var(--dim)">结论由 LLM 按<b> 提示词④ </b>复述：数字全部来自代码，LLM 不得推断表外结论。</div></div>`);
+  setDot("s4","done");status("s4","完成","ok");
+  log("阶段④ 完成：增益报告生成（数字来自确定性回测，LLM 仅复述）。","ok");
+}
+
+/* ---- 阶段⑤ ---- */
+function grade(p){return p>=0.75?["强烈看下行","g2"]:p>=0.60?["看下行","g2"]:
+  p>=0.40?["观望","g3"]:p>=0.25?["看上行","g4"]:["强烈看上行","g4"];}
+async function stage5(){
+  setDot("s5","run");status("s5","解读中…","info");
+  log("阶段⑤ LLM 解析：TreeSHAP 归因通俗化 / 概率修正 / 异动解读…","info");
+  await sleep(900);
+  const gen=specs.filter(s=>!s.hold&&!s.leak);
+  const cards=gen.map(s=>{
+    const story=FACTCN[s.name]||null;
+    let chip;
+    if(story){chip='<span class="good">字典命中</span>';}
+    else{const t=s.story;dictExtra.push([s.name,t]);
+      chip='<span class="hold">LLM 兜底 → 回写字典</span>';}
+    const dc=DEMO_CONTRIB[s.name];
+    const cc=dc?`<span class="${dc.dir==="up"?"up":"dn"}">${dc.c>0?"+":""}${dc.c.toFixed(3)} → ${dc.dir==="up"?"上行":"下行"}</span>`:"";
+    return `<div class="fcard"><div class="fn">${esc(s.name)}</div>
+      <div class="fs">${esc(story||t2s(s))}</div><div class="fc">贡献 ${cc} &nbsp;${chip}</div></div>`;
+  }).join("");
+  // 概率修正（真实 12-09 数据）
+  const P=[["h5",.719,.03],["h10",.536,.02],["h15",.320,.03],["h20",.612,.02]];
+  const bars=P.map(([h,p,c])=>{const a=Math.min(p+c,.999);
+    const [g1]=grade(p),[g2]=grade(a);
+    return `<div class="brow"><span class="lb">${h}</span>
+      <span class="bar"><i class="bf" style="width:${(p*100).toFixed(1)}%"></i></span>
+      <span style="font-family:var(--mono)">${p.toFixed(3)} → <b style="color:var(--gold)">${a.toFixed(3)}</b>
+      <span class="${c>0?"dn":"up"}" style="font-size:11px">(${c>0?"+":""}${(c*100).toFixed(0)}bp)</span></span>
+      <span class="grade ${g1}">${g1}${g1!==g2?" → "+g2:""}</span></div>`;}).join("");
+  const dictChips=dictExtra.length?`<div style="margin-top:10px;font-size:11.5px;color:var(--dim)">
+    字典缓存本次新增 ${dictExtra.length} 条：<span style="font-family:var(--mono);color:var(--info)">
+    ${dictExtra.map(d=>esc(d[0])+" = "+esc(d[1])).join(" · ")}</span></div>`:"";
+  setArt("s5",`<div class="fade">
+    <div style="font-size:13px;color:#fff;margin-bottom:6px">◆ 因子通俗卡（字典 ${Object.keys(FACTCN).length} 条 + LLM 兜底）</div>
+    <div class="fgrid">${cards}</div>${dictChips}
+    <div style="font-size:13px;color:#fff;margin:14px 0 2px">◆ LLM 有界概率修正（2026-12-09 实际值，clip ±0.08）</div>
+    <div class="bars">${bars}</div>
+    <div style="font-size:13px;color:#fff;margin:14px 0 4px">◆ 单日异动解读（|Δ|≥2bp 触发）</div>
+    <table class="t"><tr><th>日期</th><th>收盘</th><th>较前日</th><th>触发</th><th>LLM 异动解读</th></tr>
+    <tr><td>2026-12-01</td><td>1.5626</td><td class="dn">-19.7bp</td><td><span class="good">触发</span></td>
+      <td>资金面宽松叠加配置盘年末抢筹驱动单日大幅下行，预计短端延续、中期注意回调（演示样例文本）</td></tr>
+    <tr><td>2026-12-09</td><td>1.5368</td><td>-0.4bp</td><td><span class="hold">未触发</span></td>
+      <td style="color:var(--dim)">|Δ|&lt;2bp，不调用异动解读，节省 LLM 调用</td></tr></table>
+    <div style="font-size:11.5px;color:var(--dim)">修正条形图使用当日真实融合概率；异动卡片为演示文本。</div></div>`);
+  setDot("s5","done");status("s5","完成 · 字典 "+(Object.keys(FACTCN).length+dictExtra.length)+" 条","ok");
+  $("#nDict").textContent=Object.keys(FACTCN).length+dictExtra.length;
+  log("阶段⑤ 完成：因子卡 / 修正条 / 异动解读生成。","ok");
+}
+function t2s(s){return s.story;}
+
+/* ---- 主流程 ---- */
+async function runAll(){
+  if(running)return;running=true;$("#btnRun").disabled=true;
+  STAGES.forEach(([id])=>{setDot(id,"");$("#stat_"+id).textContent="排队中";
+    $("#art_"+id).innerHTML='<div class="hint">…</div>';});
+  $("#console").innerHTML="";
+  const docKey=$("#docSel").value;
+  log(`开始：文档《${DOCS[docKey].title.replace(/^[②①] /,"")}》（${$("#docTa").value.length} 字）`,"info");
+  try{
+    await stage1();await stage2();await stage3();await stage4();await stage5();
+    const acc=specs.filter(s=>!s.hold).length;
+    log(`全流程完成 ✓ 规格 ${specs.length} 条 · 入库 ${acc} 条 · 通俗字典 ${Object.keys(FACTCN).length+dictExtra.length} 条`,"ok");
+    log("产出：特征入库 + 增益报告 + 通俗因子卡（对接 时点预测曲线.html 因子卡）","info");
+  }catch(e){/* stage1 已处理 */}
+  running=false;$("#btnRun").disabled=false;
+}
+
+/* ---- 提示词弹窗 ---- */
+function showPrompt(id){
+  const map={s1:["s1"],s3:["s3"],s4:["s4"],s5:["s5a","s5b","s5c"]};
+  const keys=map[id]||["s1"];
+  $("#mTitle").textContent=keys.length>1?"阶段⑤ 提示词组（3 个子提示词）":PROMPTS[keys[0]].title;
+  $("#mBody").innerHTML=keys.map(k=>`<div class="psec"><b>${PROMPTS[k].title.split(" · ")[1]||""}</b>
+    ${PROMPTS[k].user?`<pre>${esc(PROMPTS[k].user)}</pre>`:""}
+    <pre>${esc(PROMPTS[k].sys)}</pre></div>`).join("");
+  $("#modal").classList.add("show");
+}
+function closeModal(){$("#modal").classList.remove("show");}
+$("#modal").addEventListener("click",e=>{if(e.target.id==="modal")closeModal();});
+
+init();
+</script>
+</body>
+</html>
