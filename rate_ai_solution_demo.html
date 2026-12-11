@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>利率·收益率 AI 预测扩展方案 Demo</title>
+<style>
+  :root{
+    --bg:#0E1420; --card:#161E2E; --card2:#1B2438; --line:#24304A;
+    --txt:#D8DEE9; --dim:#8A94A8; --gold:#D4A017; --gold2:#B8860B;
+    --ok:#3FB950; --warn:#D29922; --err:#F85149; --info:#58A6FF;
+    --mono:"Consolas","SFMono-Regular",Menlo,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);
+       font:14px/1.65 "Microsoft YaHei","PingFang SC",sans-serif}
+  .wrap{max-width:1280px;margin:0 auto;padding:24px 20px 60px}
+  header{display:flex;flex-wrap:wrap;align-items:baseline;gap:14px;margin-bottom:6px}
+  header h1{font-size:24px;margin:0;color:#fff;letter-spacing:.5px}
+  header h1 b{color:var(--gold)}
+  header .sub{color:var(--dim);font-size:13px}
+  .chips{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 18px}
+  .chip{font-size:12px;color:#B7C0D4;background:var(--card2);border:1px solid var(--line);
+        border-radius:20px;padding:3px 12px}
+  .chip b{color:var(--gold)}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;
+        padding:18px 20px;margin-bottom:18px}
+  .card h2{font-size:16px;margin:0 0 12px;color:#fff;display:flex;align-items:center;gap:10px}
+  .card h2 .tag{font-size:11px;color:var(--dim);font-weight:normal}
+  /* ---- 方案矩阵 ---- */
+  .filters{display:flex;gap:8px;margin-bottom:12px}
+  .fchip{font-size:12px;border:1px solid var(--line);background:var(--card2);color:#B7C0D4;
+         border-radius:18px;padding:3px 14px;cursor:pointer}
+  .fchip.on{border-color:var(--gold2);color:var(--gold)}
+  .matrix{display:grid;grid-template-columns:repeat(auto-fill,minmax(275px,1fr));gap:12px}
+  .sol{background:var(--card2);border:1px solid var(--line);border-radius:10px;
+       padding:13px 15px;cursor:pointer;transition:border-color .2s}
+  .sol:hover{border-color:var(--gold2)}
+  .sol.sel{border-color:var(--gold);box-shadow:0 0 0 1px var(--gold2)}
+  .sol .top{display:flex;align-items:center;gap:8px}
+  .sol .no{font:11px var(--mono);color:var(--gold);border:1px solid var(--gold2);
+           border-radius:5px;padding:0 6px}
+  .sol .nm{font-weight:bold;color:#fff;font-size:14px}
+  .sol .lay{margin-left:auto;font-size:10.5px;border-radius:4px;padding:1px 7px}
+  .reuse{background:#0E2A46;color:#58A6FF} .extend{background:#123B22;color:#3FB950}
+  .new{background:#3A2E10;color:#D29922}
+  .sol .tgt{font-size:12px;color:#C7D0E0;margin:6px 0 4px}
+  .sol .ai{font-size:12px;color:var(--dim)}
+  .sol .diff{font-size:11px;color:var(--gold);margin-top:6px}
+  #detail{margin-top:12px;background:#0B111C;border:1px solid var(--line);border-radius:10px;
+          padding:16px 18px;font-size:13px;display:none}
+  #detail h3{margin:0 0 8px;color:var(--gold);font-size:15px}
+  #detail .row{margin:7px 0}
+  #detail .row b{color:#fff}
+  #detail ul{margin:4px 0;padding-left:20px}
+  #detail li{margin:3px 0}
+  /* ---- 架构图 ---- */
+  .arch{width:100%;height:auto;display:block}
+  /* ---- mini 演示 ---- */
+  .minigrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(430px,1fr));gap:14px}
+  .mini{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+  .mini h3{margin:0 0 8px;font-size:14px;color:#fff}
+  .btn{background:linear-gradient(135deg,#B8860B,#D4A017);color:#14100A;border:none;
+       border-radius:8px;padding:7px 18px;font-size:13px;font-weight:bold;cursor:pointer}
+  .btn:hover{filter:brightness(1.1)}
+  .btn:disabled{opacity:.45;cursor:default}
+  table.t{border-collapse:collapse;width:100%;font-size:12px;margin:8px 0}
+  table.t th{color:#8FA0C0;background:#121A2A;border:1px solid var(--line);
+             padding:5px 9px;text-align:left;font-weight:normal}
+  table.t td{border:1px solid var(--line);padding:5px 9px;color:#C7D0E0}
+  .ok{color:var(--ok)} .warn{color:var(--warn)} .err{color:var(--err)} .info{color:var(--info)}
+  .up{color:#E5534B} .dn{color:#3FB950}
+  .ev{font-size:12.5px;padding:5px 10px;border-left:3px solid var(--line);margin:5px 0;
+      background:#101828;border-radius:0 7px 7px 0;opacity:.35;transition:opacity .4s}
+  .ev.on{opacity:1}
+  .ev .dt{font:11px var(--mono);color:var(--info);margin-right:8px}
+  .bars{display:flex;flex-direction:column;gap:7px;margin-top:8px}
+  .brow{display:grid;grid-template-columns:34px 1fr 168px 84px;gap:9px;align-items:center;font-size:12px}
+  .brow .lb{font:11px var(--mono);color:var(--dim)}
+  .bar{height:13px;background:#0B111C;border:1px solid var(--line);border-radius:4px;position:relative}
+  .bar i{position:absolute;left:0;top:0;bottom:0;border-radius:3px;
+         background:linear-gradient(90deg,#B8860B,#D4A017)}
+  .grade{font-size:11px;border-radius:4px;padding:1px 7px;text-align:center;white-space:nowrap}
+  .g2{background:#0E2A46;color:#58A6FF} .g3{background:#3A2E10;color:#D29922}
+  .g4{background:#46171A;color:#F85149} .g5{background:#123B22;color:#3FB950}
+  pre.code{background:#0B111C;border:1px solid var(--line);border-radius:8px;
+           padding:10px 13px;font:12px/1.7 var(--mono);color:#A8C7A0;overflow:auto;
+           white-space:pre;margin:6px 0}
+  .fade{animation:fin .5s both}
+  @keyframes fin{from{opacity:0;transform:translateY(8px)}}
+  /* ---- 路线图 ---- */
+  .tl{display:flex;gap:0;margin-top:6px}
+  .tl .ph{flex:1;position:relative;padding:14px 14px 4px;border-top:3px solid var(--line)}
+  .tl .ph::before{content:"";position:absolute;top:-7px;left:0;width:11px;height:11px;
+                  border-radius:50%;background:var(--gold)}
+  .tl .ph h4{margin:0;font-size:13.5px;color:#fff}
+  .tl .ph .tm{font:11px var(--mono);color:var(--gold)}
+  .tl .ph ul{margin:6px 0;padding-left:18px;font-size:12px;color:#B7C0D4}
+  .tl .ph li{margin:3px 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>利率·收益率 AI 预测 <b>扩展方案</b> Demo</h1>
+    <span class="sub">基于大模型/AI 的资金利率·存单·LPR·收益率曲线预测方案 ｜ 在现有 10 年国债系统上生长</span>
+  </header>
+  <div class="chips">
+    <span class="chip">现有管道复用 <b>100%</b>（label 可换、特征底座共用）</span>
+    <span class="chip">三条 LLM 新特征线：<b>资金面 · 情绪面 · 政策面</b></span>
+    <span class="chip">验证纪律沿用：<b>walk-forward + 滚动对账</b></span>
+    <span class="chip">LLM 输出全部 <b>JSON 落库 + 有界钳制</b></span>
+  </div>
+
+  <!-- 架构 -->
+  <div class="card">
+    <h2>总体架构 · 三线互补 <span class="tag">机器特征线（现有）+ LLM 特征线（新增）→ 同一融合底座</span></h2>
+    <svg class="arch" viewBox="0 0 1180 250" xmlns="http://www.w3.org/2000/svg">
+      <g font-family="Microsoft YaHei" font-size="13">
+        <!-- 输入线 -->
+        <g>
+          <rect x="10" y="18" width="200" height="46" rx="9" fill="#1B2438" stroke="#24304A"/>
+          <text x="110" y="37" fill="#D8DEE9" text-anchor="middle">量价线（现有）</text>
+          <text x="110" y="55" fill="#8A94A8" text-anchor="middle" font-size="11">400+ 维市场特征</text>
+          <rect x="10" y="76" width="200" height="46" rx="9" fill="#1B2438" stroke="#24304A"/>
+          <text x="110" y="95" fill="#D8DEE9" text-anchor="middle">传导线（现有）</text>
+          <text x="110" y="113" fill="#8A94A8" text-anchor="middle" font-size="11">DR001 传导链 18 特征</text>
+          <rect x="10" y="134" width="200" height="46" rx="9" fill="#132238" stroke="#2C4A77"/>
+          <text x="110" y="153" fill="#9CC6E8" text-anchor="middle">资金面事件线（LLM）</text>
+          <text x="110" y="171" fill="#5E82A8" text-anchor="middle" font-size="11">缴税/到期/发行日历+语气分</text>
+          <rect x="10" y="192" width="200" height="46" rx="9" fill="#132238" stroke="#2C4A77"/>
+          <text x="110" y="211" fill="#9CC6E8" text-anchor="middle">情绪面线（LLM）</text>
+          <text x="110" y="229" fill="#5E82A8" text-anchor="middle" font-size="11">新闻情绪滚动指数入模</text>
+        </g>
+        <rect x="300" y="60" width="170" height="46" rx="9" fill="#132238" stroke="#2C4A77"/>
+        <text x="385" y="79" fill="#9CC6E8" text-anchor="middle">政策面线（LLM）</text>
+        <text x="385" y="97" fill="#5E82A8" text-anchor="middle" font-size="11">货政报告鹰鸽 diff 评分</text>
+        <!-- 汇聚 -->
+        <rect x="560" y="30" width="190" height="120" rx="11" fill="#161E2E" stroke="#B8860B"/>
+        <text x="655" y="62" fill="#D4A017" text-anchor="middle" font-weight="bold">特征底座 + 白名单校验</text>
+        <text x="655" y="86" fill="#8A94A8" text-anchor="middle" font-size="11">防泄漏三闸门</text>
+        <text x="655" y="106" fill="#8A94A8" text-anchor="middle" font-size="11">walk-forward 增益验证</text>
+        <text x="655" y="126" fill="#8A94A8" text-anchor="middle" font-size="11">滚动对账认账</text>
+        <rect x="820" y="52" width="170" height="76" rx="11" fill="#1B2438" stroke="#D4A017"/>
+        <text x="905" y="82" fill="#fff" text-anchor="middle" font-weight="bold">XGB+NN(+TSFM) 融合</text>
+        <text x="905" y="104" fill="#8A94A8" text-anchor="middle" font-size="11">±0.08 有界 LLM 修正</text>
+        <rect x="1030" y="52" width="140" height="76" rx="11" fill="#123B22" stroke="#3FB950"/>
+        <text x="1100" y="80" fill="#3FB950" text-anchor="middle" font-weight="bold">方向+点位输出</text>
+        <text x="1100" y="102" fill="#7AB88A" text-anchor="middle" font-size="11">多品种·多周期</text>
+        <!-- 连线 -->
+        <g stroke="#3A465E" stroke-width="1.5" fill="none">
+          <path d="M210,41 L260,41 L260,75 L560,75"/>
+          <path d="M210,99 L560,99"/>
+          <path d="M210,157 L260,157 L260,115 L560,115"/>
+          <path d="M210,215 L270,215 L270,170 L560,135 L560,135"/>
+          <path d="M470,83 L560,130"/>
+          <path d="M750,90 L820,90"/>
+          <path d="M990,90 L1030,90"/>
+        </g>
+      </g>
+    </svg>
+  </div>
+
+  <!-- 方案矩阵 -->
+  <div class="card">
+    <h2>方案矩阵 <span class="tag">点击卡片查看落地路径 · 徽标表示与现有系统的关系</span></h2>
+    <div class="filters" id="filters"></div>
+    <div class="matrix" id="matrix"></div>
+    <div id="detail"></div>
+  </div>
+
+  <!-- 交互演示 -->
+  <div class="card">
+    <h2>交互演示 <span class="tag">演示数值为人工构造，真实版由现有管道换 label 训练产生</span></h2>
+    <div class="minigrid">
+      <div class="mini">
+        <h3>① 资金利率 DR007 方向 · LLM 事件日历因子</h3>
+        <button class="btn" id="btnCal">▶ 模拟运行</button>
+        <div id="evBox" style="margin-top:10px"></div>
+        <div id="calOut"></div>
+      </div>
+      <div class="mini">
+        <h3>⑤ 新闻情绪因子化 · 修正线 → 特征线</h3>
+        <button class="btn" id="btnSent">▶ 模拟运行</button>
+        <div id="newsBox" style="margin-top:10px"></div>
+        <div id="sentOut"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 路线图 -->
+  <div class="card">
+    <h2>实施路线图</h2>
+    <div class="tl">
+      <div class="ph" style="border-top-color:#3FB950"><span class="tm">第 1 周</span><h4>快赢</h4>
+        <ul><li>⑤ 新闻情绪因子化（改造 41 脚本）</li><li>① DR007 方向版管道（换 label）</li></ul></div>
+      <div class="ph"><span class="tm">第 2–3 周</span><h4>扩展</h4>
+        <ul><li>⑥ 鹰鸽评分入模</li><li>⑦ 时序基础模型第三腿融合</li></ul></div>
+      <div class="ph"><span class="tm">之后</span><h4>铺开</h4>
+        <ul><li>④ 曲线多目标 / ② 存单 / ③ LPR</li><li>⑧ AI 研究员 Agent 化</li></ul></div>
+    </div>
+    <table class="t" style="margin-top:14px">
+      <tr><th style="width:130px">风险</th><th>把关手段（项目内已有先例）</th></tr>
+      <tr><td>LLM 幻觉</td><td>JSON schema + 列名/实体白名单逐字比对（演示版工作流已内置）</td></tr>
+      <tr><td>文本泄漏</td><td>发布时间戳截断，只用 ≤t 日信息；统一 walk-forward 增益验证</td></tr>
+      <tr><td>输出不稳定</td><td>有界钳制（±0.08 模式复制）、信息质量低归零、结果缓存回写</td></tr>
+      <tr><td>因子过拟合</td><td>滚动对账认账制度：到期自动核对、走平剔除、分周期统计</td></tr>
+      <tr><td>成本</td><td>字典缓存（FACTOR_CN 模式复制）、|Δ|≥2bp 等触发式调用</td></tr>
+    </table>
+  </div>
+</div>
+
+<script>
+"use strict";
+/* ================= 方案数据 ================= */
+const SOLS=[
+ {no:"①",nm:"资金利率方向",lay:"reuse",cls:"reuse",lt:"复用",diff:"★☆☆ 一周",
+  tgt:"DR007 / DR001 前 5/10/20 日方向",
+  ai:"LLM 抽取缴税、MLF/OMO 到期、政府债发行缴款、跨月跨节日历 + 公告语气评分",
+  rows:[["核心驱动","央行操作 + 季节性事件（税期/跨月/发行缴款），是 LLM 最擅长的“事件理解”问题"],
+   ["复用资产","F14 DR001 传导链 18 特征、特征管道、融合模型、对账台账全部现成"],
+   ["落地路径","label 从“10Y 前向方向”换成“DR007 前向方向”重训 → 事件日历因子入模 → 滚动对账"],
+   ["预计工作量","一周内出第一版对账台账"]]},
+ {no:"⑤",nm:"新闻情绪因子化",lay:"reuse",cls:"reuse",lt:"复用",diff:"★☆☆ 数天",
+  tgt:"全品种通用特征",
+  ai:"LLM 对每日快讯输出 -1~+1 情绪分，滚动 5/20 日均值作为模型输入特征",
+  rows:[["与现状差异","41 脚本目前只在“修正阶段”用新闻，本方案提前到“特征阶段”入模"],
+   ["防泄漏","带发布时间戳截断，只用 ≤t 日文本；信息质量低记 0（沿用 ±0.08 哲学）"],
+   ["验证方式","沿用传导链的增益验证流程：AUC 前后对比说话"],
+   ["预计工作量","改造 41 脚本 + 32 脚本合并，数天"]]},
+ {no:"⑥",nm:"政策文本鹰鸽量化",lay:"extend",cls:"extend",lt:"扩展",diff:"★★☆ 2周",
+  tgt:"全品种领先信号",
+  ai:"货政报告逐期措辞 diff → LLM 鹰鸽变化分 + 依据引文；历史讲话/例会文本同法",
+  rows:[["差异化价值","政策立场措辞变化是利率方向最强领先信号之一，且人工覆盖有限"],
+   ["回测设计","过去 12 期报告评分 vs 后续季度 10Y 方向的对账命中率"],
+   ["复用资产","提示词规范体系、JSON 落库、有界钳制"],
+   ["预计工作量","约 2 周（含历史文本整理）"]]},
+ {no:"⑦",nm:"时序基础模型融合",lay:"extend",cls:"extend",lt:"扩展",diff:"★★☆ 1周",
+  tgt:"全部目标",
+  ai:"Chronos/TimesFM 零训练前向预测作为第三条腿，(XGB+NN+TSFM) 加权融合",
+  rows:[["价值定位","精度不必超越 XGB，贵在与规则特征模型低相关，融合降方差"],
+   ["复用资产","融合框架改一行权重即可验证"],
+   ["预计工作量","本地部署小模型 + 融合验证，约 1 周"]]},
+ {no:"②",nm:"存单利率预测",lay:"extend",cls:"extend",lt:"扩展",diff:"★★☆",
+  tgt:"1Y AAA 同业存单（NCD）方向",
+  ai:"LLM 解析发行计划/备案额度公告，提取供给压力因子",
+  rows:[["核心驱动","银行负债压力、备案额度、发行节奏"],
+   ["特征框架","与 DR007/国债利差、发行量、到期滚动"],
+   ["预计工作量","特征线现成，主要工作在数据接入"]]},
+ {no:"③",nm:"LPR / 存贷款利率",lay:"extend",cls:"extend",lt:"扩展",diff:"★★☆",
+  tgt:"月度 LPR 变动概率",
+  ai:"本质是“政策解读”问题：货政报告+央行讲话鹰鸽评分 + 历史相似表述 RAG → 条件概率",
+  rows:[["频率特点","低频、政策决定，模型价值在“把定性信息定量化”"],
+   ["复用资产","异动解读框架、事件评分体系"],
+   ["预计工作量","依赖⑥的评分体系成熟"]]},
+ {no:"④",nm:"曲线多目标",lay:"extend",cls:"extend",lt:"扩展",diff:"★★☆",
+  tgt:"1/3/5/10Y 各期限方向 + 蝶式形态",
+  ai:"多任务共享特征底座，一次训练多输出",
+  rows:[["复用资产","曲线族特征（蝶式 1-3-5 已在线）、四周期管道模式直接复制到多品种"],
+   ["价值","从“单点 10Y”升级为“整条曲线的导航图”"]]},
+ {no:"⑧",nm:"AI 研究员 Agent",lay:"new",cls:"new",lt:"新增",diff:"★★★",
+  tgt:"日报生成 / 自然语言问答",
+  ai:"数据 Agent（30/32 复用）→ 分析 Agent（SHAP 归因复用）→ 报告 Agent（HTML 管道复用）三 Agent 协作",
+  rows:[["终态","每天早上自动产出：隔夜海外、今日资金到期、异动归因、四周期信号、风险提示的一页纸"],
+   ["现状雏形","41/42/44 已覆盖“归因+解读+对账”，缺的是 Agent 编排与问答入口"],
+   ["比赛价值","演示效果最好，适合作为汇报/比赛的整体壳"]]}
+];
+const FILTERS=[["all","全部 8 项"],["reuse","复用（第1周）"],["extend","扩展（2–3周）"],["new","新增（演示壳）"]];
+
+/* ================= 渲染 ================= */
+const $=s=>document.querySelector(s);
+function renderFilters(){
+  $("#filters").innerHTML=FILTERS.map((f,i)=>
+    `<span class="fchip${i===0?" on":""}" data-f="${f[0]}">${f[1]}</span>`).join("");
+  document.querySelectorAll(".fchip").forEach(c=>c.onclick=()=>{
+    document.querySelectorAll(".fchip").forEach(x=>x.classList.remove("on"));
+    c.classList.add("on");renderMatrix(c.dataset.f);});
+}
+function renderMatrix(f){
+  $("#matrix").innerHTML=SOLS.filter(s=>f==="all"||s.lay===f).map((s,i)=>
+    `<div class="sol" data-no="${s.no}">
+      <div class="top"><span class="no">${s.no}</span><span class="nm">${s.nm}</span>
+        <span class="lay ${s.cls}">${s.lt}</span></div>
+      <div class="tgt">🎯 ${s.tgt}</div>
+      <div class="ai">${s.ai.length>52?s.ai.slice(0,52)+"…":s.ai}</div>
+      <div class="diff">难度 ${s.diff}</div></div>`).join("");
+  document.querySelectorAll(".sol").forEach(el=>el.onclick=()=>showDetail(el.dataset.no,el));
+}
+function showDetail(no,el){
+  const s=SOLS.find(x=>x.no===no);
+  document.querySelectorAll(".sol").forEach(x=>x.classList.remove("sel"));
+  el.classList.add("sel");
+  const d=$("#detail");d.style.display="block";
+  d.innerHTML=`<div class="fade"><h3>${s.no} ${s.nm} <span class="lay ${s.cls}"
+    style="font-size:10.5px;border-radius:4px;padding:1px 7px">${s.lt}</span></h3>
+    ${s.rows.map(r=>`<div class="row"><b>${r[0]}：</b>${r[1]}</div>`).join("")}</div>`;
+  d.scrollIntoView({behavior:"smooth",block:"nearest"});
+}
+
+/* ================= 演示一：DR007 事件日历 ================= */
+const EVENTS=[
+ ["12-12","央行逆回购缩量续作，单日净回笼 1,220 亿","语气分 -1（偏紧）"],
+ ["12-14","纳税申报截止日，进入税期高峰","事件：税期因子 = 1"],
+ ["12-15","MLF 到期 4,500 亿元","事件：大额到期"],
+ ["12-16","政府债缴款约 1,800 亿元","事件：供给抽水"],
+ ["12-18","跨月前最后一周，机构备付需求上升","事件：跨月因子 = 1"]];
+const DRBARS=[["h5",0.68,"上行(变紧)","g4"],["h10",0.57,"上行(变紧)","g4"],["h20",0.42,"观望","g3"]];
+let calRun=false;
+$("#btnCal").onclick=async function(){
+  if(calRun)return;calRun=true;this.disabled=true;
+  const box=$("#evBox");box.innerHTML="";
+  $("#calOut").innerHTML="";
+  for(const [dt,txt,tag] of EVENTS){
+    const div=document.createElement("div");div.className="ev";
+    div.innerHTML=`<span class="dt">${dt}</span>${txt}<span class="info" style="float:right;font-size:11px">${tag}</span>`;
+    box.appendChild(div);
+    await new Promise(r=>setTimeout(r,320));
+    div.classList.add("on");
+  }
+  await new Promise(r=>setTimeout(r,300));
+  $("#calOut").innerHTML=`<div class="fade"><table class="t">
+    <tr><th>LLM 抽取因子</th><th>当前值</th><th>口径</th></tr>
+    <tr><td>事件密度_5日</td><td><b class="warn">4 起</b></td><td>未来5日内税期/到期/缴款/跨月计数</td></tr>
+    <tr><td>OMO净投放_5日</td><td class="up">-1,220 亿</td><td>0=未操作保留（0语义纪律）</td></tr>
+    <tr><td>公告语气分</td><td class="up">-1</td><td>措辞 diff，三档</td></tr></table>
+    <div class="bars">${DRBARS.map(([h,p,g,gc])=>`<div class="brow">
+      <span class="lb">${h}</span><span class="bar"><i style="width:${p*100}%"></i></span>
+      <span style="font-family:var(--mono)">DR007 ${h} 上行概率 ${p.toFixed(2)}</span>
+      <span class="grade ${gc}">${g}</span></div>`).join("")}</div>
+    <div style="font-size:11.5px;color:var(--dim);margin-top:8px">
+    演示数值。真实版：label 换为 DR007 前向方向，用现有 walk-forward 管道训练并对账。</div></div>`;
+  calRun=false;this.disabled=false;
+};
+
+/* ================= 演示二：情绪因子 ================= */
+const NEWS=[
+ ["09:15","央行连续第 4 日净投放，累计 +3,800 亿",0.7],
+ ["10:02","12 月 MLF 加量续作预期升温",0.5],
+ ["11:40","年末理财赎回担忧再起，信用债抛压", -0.4],
+ ["14:20","特别国债发行计划落地，供给节奏可控",0.1]];
+const SENT10=[0.05,0.08,0.12,0.10,0.15,0.11,0.16,0.19,0.17,0.225];
+let sentRun=false;
+$("#btnSent").onclick=async function(){
+  if(sentRun)return;sentRun=true;this.disabled=true;
+  const box=$("#newsBox");box.innerHTML="";$("#sentOut").innerHTML="";
+  for(const [tm,txt,sc] of NEWS){
+    const div=document.createElement("div");div.className="ev";
+    const cls=sc>0.2?"dn":sc<-0.2?"up":"";
+    div.innerHTML=`<span class="dt">${tm}</span>${txt}
+      <span class="${cls}" style="float:right;font-family:var(--mono)">情绪 ${sc>0?"+":""}${sc.toFixed(1)}</span>`;
+    box.appendChild(div);
+    await new Promise(r=>setTimeout(r,320));
+    div.classList.add("on");
+  }
+  await new Promise(r=>setTimeout(r,300));
+  // 今日综合
+  const today=NEWS.reduce((a,n)=>a+n[2],0)/NEWS.length;
+  // SVG 折线
+  const W=380,H=90,pad=8;
+  const min=-0.05,max=0.28;
+  const pts=SENT10.map((v,i)=>[pad+i*(W-2*pad)/(SENT10.length-1),
+    H-pad-(v-min)/(max-min)*(H-2*pad)]);
+  const poly=pts.map(p=>p[0].toFixed(1)+","+p[1].toFixed(1)).join(" ");
+  $("#sentOut").innerHTML=`<div class="fade">
+    <table class="t"><tr><th>日度情绪分（LLM）</th><th>滚动因子</th><th>入模</th></tr>
+    <tr><td>${today.toFixed(3)}（4 条快讯均值）</td>
+    <td>情绪__news_ma5 = <b class="dn">0.18</b>（偏多）</td>
+    <td><span class="ok">✓ 特征线启用</span></td></tr></table>
+    <svg width="100%" viewBox="0 0 ${W} ${H+14}" xmlns="http://www.w3.org/2000/svg">
+      <line x1="${pad}" y1="${H-pad}" x2="${W-pad}" y2="${H-pad}" stroke="#24304A"/>
+      <polyline points="${poly}" fill="none" stroke="#D4A017" stroke-width="2"/>
+      ${pts.slice(0,-1).map(p=>`<circle cx="${p[0]}" cy="${p[1]}" r="2.5" fill="#8A94A8"/>`).join("")}
+      <circle cx="${pts.at(-1)[0]}" cy="${pts.at(-1)[1]}" r="4" fill="#D4A017"/>
+      <text x="${Math.min(pts.at(-1)[0], W-pad)}" y="${Math.max(pts.at(-1)[1]-8,12)}"
+        text-anchor="end" fill="#D4A017" font-size="11"
+        font-family="Consolas">0.225</text>
+      <text x="${pad}" y="${H+10}" fill="#8A94A8" font-size="10" font-family="Consolas">T-9</text>
+      <text x="${W-pad-24}" y="${H+10}" fill="#8A94A8" font-size="10" font-family="Consolas">今日</text>
+    </svg>
+    <div style="font-size:11.5px;color:var(--dim)">与“事后修正线”并存：同一份新闻，修正时用（有界±0.08），入模时用（时间戳防泄漏）。</div></div>`;
+  sentRun=false;this.disabled=false;
+};
+
+renderFilters();renderMatrix("all");
+</script>
+</body>
+</html>
