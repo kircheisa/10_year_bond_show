@@ -248,7 +248,7 @@ def predict_asof(feats: pd.DataFrame, y: pd.Series, asof: pd.Timestamp,
 
 
 def backtest_card() -> str:
-    """近两年回测卡片：各模型(XGB/NN/融合)预测隐含点位 vs 实际收益率。
+    """近两年回测卡片：每个模型单独一张小图（预测隐含点位 vs 实际收益率）。
     数据由 46_近两年回测对比.py 产出（近两年回测对比_数据.json），缺失时整卡省略。"""
     f = OUT / "近两年回测对比_数据.json"
     if not f.exists():
@@ -260,69 +260,86 @@ def backtest_card() -> str:
     except Exception:
         return ""
     nn_dates = [pd.Timestamp(s) for s in d.get("nn_dates", [])]
-    W, H, T, B, L, R = 1100, 300, 20, 40, 56, 16
-    t0, t1 = dates[0], dates[-1]
-    pools = [d["actual"], d["xgb"], d["close"]]
-    if d.get("fu"):
-        pools.append(d["fu"])
-    if d.get("nn"):
-        pools.append(d["nn"])
-    lo, hi_ = min(min(p) for p in pools) - 0.03, max(max(p) for p in pools) + 0.03
 
-    def X(t):
-        return L + (t - t0).total_seconds() / max((t1 - t0).total_seconds(), 1) * (W - L - R)
+    def metrics(pred, act, close):
+        pairs = [(p, a, c) for p, a, c in zip(pred, act, close) if pd.notna(p) and pd.notna(a)]
+        if len(pairs) < 2:
+            return ""
+        mae = sum(abs(p - a) for p, a, _ in pairs) / len(pairs) * 100
+        hit = sum((p - c) * (a - c) > 0 for p, a, c in pairs) / len(pairs) * 100
+        return f"MAE={mae:.1f}bp 命中={hit:.0f}% n={len(pairs)}"
 
-    def Y(v):
-        return T + (hi_ - v) / (hi_ - lo) * (H - T - B)
+    def mini(model_vals, model_dates, act_vals, close_vals, color, name):
+        mdates = [pd.Timestamp(t) for t in model_dates]
+        adates = dates
+        W, Hh, T, B, L, R = 360, 250, 26, 34, 40, 8
+        all_t = adates + mdates
+        t0, t1 = min(all_t), max(all_t)
+        pool = [v for v in (act_vals + list(model_vals)) if pd.notna(v)]
+        if not pool:
+            return ""
+        lo, hi_ = min(min(act_vals), min([v for v in model_vals if pd.notna(v)])) - 0.04, \
+            max(max(act_vals), max([v for v in model_vals if pd.notna(v)])) + 0.04
 
-    s = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" '
-         f'style="width:100%;height:auto;background:#fff;border:1px solid #eee;'
-         f'border-radius:8px" preserveAspectRatio="xMidYMid meet" '
-         f'font-family="Microsoft YaHei" font-size="12" role="img">']
-    for v in np.linspace(lo, hi_, 5):
-        s.append(f'<line x1="{L}" y1="{Y(v):.0f}" x2="{W - R}" y2="{Y(v):.0f}" '
-                 f'stroke="#f0f0f0"/><text x="{L - 8}" y="{Y(v) + 4:.0f}" '
-                 f'text-anchor="end" fill="#666" font-family="Consolas">{v:.2f}</text>')
-    for t in pd.date_range(t0, t1, freq="QS"):
-        if t > t1:
-            break
-        s.append(f'<text x="{X(t):.0f}" y="{H - 14}" text-anchor="middle" '
-                 f'fill="#666" font-family="Consolas">{t.date()}</text>')
-    dd = [t for t, v in zip(dates, d["actual"]) if pd.notna(v)]
-    pts = " ".join(f"{X(t):.1f},{Y(v):.1f}" for t, v in zip(dates, d["actual"])
-                   if pd.notna(v))
-    s.append(f'<polyline points="{pts}" fill="none" stroke="#111" stroke-width="2.2"/>')
-    for t, v in zip(dd, [v for v in d["actual"] if pd.notna(v)]):
-        s.append(f'<circle cx="{X(t):.1f}" cy="{Y(v):.1f}" r="3" fill="#111">'
-                 f'<title>{t.date()} 实际(h10后) {v:.3f}</title></circle>')
-    for key, color, name, dts in [
-            ("xgb", "#D4A017", "XGB", dates),
-            ("fu", "#2ca02c", "融合", nn_dates),
-            ("nn", "#1f77b4", "NN(单seed)", nn_dates)]:
-        vals = d.get(key) or []
-        pts = " ".join(f"{X(t):.1f},{Y(v):.1f}" for t, v in zip(dts, vals) if pd.notna(v))
-        if not pts:
-            continue
-        s.append(f'<polyline points="{pts}" fill="none" stroke="{color}" '
-                 f'stroke-width="1.8" stroke-dasharray="7 5"/>')
-        for t, v in zip(dts, vals):
+        def X(t):
+            return L + (t - t0).total_seconds() / max((t1 - t0).total_seconds(), 1) * (W - L - R)
+
+        def Y(v):
+            return T + (hi_ - v) / (hi_ - lo) * (Hh - T - B)
+
+        s = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {Hh}" '
+             f'style="width:100%;height:auto;background:#fff;border:1px solid #eee;'
+             f'border-radius:8px" font-family="Microsoft YaHei" font-size="11">']
+        for v in np.linspace(lo, hi_, 4):
+            s.append(f'<line x1="{L}" y1="{Y(v):.0f}" x2="{W - R}" y2="{Y(v):.0f}" '
+                     f'stroke="#f0f0f0"/><text x="{L - 6}" y="{Y(v) + 3:.0f}" '
+                     f'text-anchor="end" fill="#888" font-family="Consolas" '
+                     f'font-size="9">{v:.2f}</text>')
+        for t in pd.date_range(t0, t1, freq="QS"):
+            if t > t1:
+                break
+            s.append(f'<text x="{X(t):.0f}" y="{Hh - 12}" text-anchor="middle" '
+                     f'fill="#999" font-family="Consolas" font-size="9">'
+                     f'{t.strftime("%y%m")}</text>')
+        pts = " ".join(f"{X(t):.1f},{Y(v):.1f}" for t, v in zip(adates, act_vals)
+                       if pd.notna(v))
+        s.append(f'<polyline points="{pts}" fill="none" stroke="#111" stroke-width="1.8"/>')
+        for t, v in zip(adates, act_vals):
             if pd.isna(v):
                 continue
-            s.append(f'<circle cx="{X(t):.1f}" cy="{Y(v):.1f}" r="2.6" fill="{color}">'
+            s.append(f'<circle cx="{X(t):.1f}" cy="{Y(v):.1f}" r="2" fill="#111">'
+                     f'<title>{t.date()} 实际 {v:.3f}</title></circle>')
+        pts = " ".join(f"{X(t):.1f},{Y(v):.1f}" for t, v in zip(mdates, model_vals)
+                       if pd.notna(v))
+        s.append(f'<polyline points="{pts}" fill="none" stroke="{color}" '
+                 f'stroke-width="1.6" stroke-dasharray="6 4"/>')
+        for t, v in zip(mdates, model_vals):
+            if pd.isna(v):
+                continue
+            s.append(f'<circle cx="{X(t):.1f}" cy="{Y(v):.1f}" r="2.2" fill="{color}">'
                      f'<title>{t.date()} {name} {v:.3f}</title></circle>')
-    s.append(f'<text x="{L}" y="14" fill="#111" font-weight="bold">'
-             f'近两年回测（h10）：预测隐含点位（虚线） vs 实际收益率（黑实线）</text>')
-    s.append("</svg>")
+        s.append(f'<text x="{L}" y="14" fill="{color}" font-weight="bold" '
+                 f'font-size="12">{name}</text>')
+        s.append(f'<text x="{W - R}" y="14" text-anchor="end" fill="#666" '
+                 f'font-family="Consolas" font-size="9.5">'
+                 f'{metrics(model_vals, act_vals, close_vals)}</text>')
+        s.append("</svg>")
+        return "".join(s)
+
+    c_all = d["close"]
+    a_all = d["actual"]
+    cards = "".join(f'<div style="flex:1;min-width:240px">{svg}</div>' for svg in [
+        mini(d["xgb"], d["dates"], a_all, c_all, "#B8860B", "XGB"),
+        mini(d.get("fu"), nn_dates, d.get("nn_actual") or [], d.get("nn_close") or [],
+             "#2ca02c", "融合 (XGB+NN)/2"),
+        mini(d.get("nn"), nn_dates, d.get("nn_actual") or [], d.get("nn_close") or [],
+             "#1f77b4", "NN (单seed·月频)"),
+    ])
     summary = str(d.get("summary", "")).replace("&", "&amp;").replace("<", "&lt;")
     return f"""
-<div class="card"><h3 style="margin:0 0 8px">近两年回测对比 · 各模型预测 vs 实际</h3>
-<div style="margin:0 0 6px;font-size:12px">
-<span style="color:#111"><b>━</b> 实际收益率</span>&nbsp;&nbsp;
-<span style="color:#D4A017"><b>╌</b> XGB预测</span>&nbsp;&nbsp;
-<span style="color:#2ca02c"><b>╌</b> 融合预测</span>&nbsp;&nbsp;
-<span style="color:#1f77b4"><b>╌</b> NN预测(单seed月频)</span>&nbsp;&nbsp;
-<span style="color:#888">悬停数据点可查看数值</span></div>
-{''.join(s)}
+<div class="card"><h3 style="margin:0 0 8px">近两年回测对比 · 每个模型预测 vs 实际（h10，
+虚线=预测隐含点位，黑实线=实际收益率）</h3>
+<div style="display:flex;gap:12px;flex-wrap:wrap">{cards}</div>
 <pre style="white-space:pre-wrap;font-family:Consolas,monospace;font-size:12px;
 color:#555;background:#f7f8fa;border:1px solid #eee;border-radius:6px;padding:10px;
 margin:10px 0 0">{summary}</pre>

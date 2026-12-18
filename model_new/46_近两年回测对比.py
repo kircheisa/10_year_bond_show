@@ -271,13 +271,63 @@ def _panel(df, h, model_keys, colors, title, last):
     return "".join(s)
 
 
+def _panel_one(df, h: int, key: str, color: str, name: str) -> str:
+    """单模型独立面板：该模型预测隐含点位 vs 实际收益率，标题带逐模型指标"""
+    act_col = f"actual{h}"
+    d = df.dropna(subset=[act_col, key]).copy()
+    if not len(d):
+        return "<p>无数据</p>"
+    mae = (d[key] - d[act_col]).abs().mean() * 100
+    corr = np.corrcoef(d[key], d[act_col])[0, 1]
+    hit = (np.sign(d[key] - d["close"])
+           == np.sign(d[act_col] - d["close"])).mean() * 100
+    W, Hh, T, B, L, R = 1060, 300, 30, 46, 56, 14
+    ts = [pd.Timestamp(s) for s in d["asof"]]
+    t0, t1 = ts[0], ts[-1]
+    lo = min(d[key].min(), d[act_col].min(), d["close"].min()) - 0.03
+    hi_ = max(d[key].max(), d[act_col].max(), d["close"].max()) + 0.03
+
+    def X(t):
+        return L + (t - t0).total_seconds() / max((t1 - t0).total_seconds(), 1) * (W - L - R)
+
+    def Y(v):
+        return T + (hi_ - v) / (hi_ - lo) * (Hh - T - B)
+
+    s = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {Hh}" '
+         f'style="width:100%;height:auto;background:#0B111C;border-radius:10px" '
+         f'font-family="Microsoft YaHei" font-size="12">']
+    for v in np.linspace(lo, hi_, 5):
+        s.append(f'<line x1="{L}" y1="{Y(v):.0f}" x2="{W - R}" y2="{Y(v):.0f}" '
+                 f'stroke="#1B2438"/><text x="{L - 8}" y="{Y(v) + 4:.0f}" '
+                 f'text-anchor="end" fill="#556074" font-family="Consolas">{v:.2f}</text>')
+    for i in range(0, len(ts), max(1, len(ts) // 8)):
+        s.append(f'<text x="{X(ts[i]):.0f}" y="{Hh - 16}" text-anchor="middle" '
+                 f'fill="#556074" font-family="Consolas">{ts[i].date()}</text>')
+    pts = " ".join(f"{X(t):.1f},{Y(v):.1f}" for t, v in zip(ts, d[act_col]))
+    s.append(f'<polyline points="{pts}" fill="none" stroke="#E8ECF4" stroke-width="2.2"/>')
+    for t, v in zip(ts, d[act_col]):
+        s.append(f'<circle cx="{X(t):.1f}" cy="{Y(v):.1f}" r="3" fill="#E8ECF4">'
+                 f'<title>{t.date()} 实际(h{h}后) {v:.3f}</title></circle>')
+    pts = " ".join(f"{X(t):.1f},{Y(v):.1f}" for t, v in zip(ts, d[key]))
+    s.append(f'<polyline points="{pts}" fill="none" stroke="{color}" '
+             f'stroke-width="2" stroke-dasharray="7 5"/>')
+    for t, v in zip(ts, d[key]):
+        s.append(f'<circle cx="{X(t):.1f}" cy="{Y(v):.1f}" r="2.8" fill="{color}">'
+                 f'<title>{t.date()} {name}预测 {v:.3f}</title></circle>')
+    s.append(f'<text x="{L}" y="16" fill="#fff" font-weight="bold">'
+             f'{name}（{color}虚线）预测隐含点位 vs 实际收益率（白实线）· h{h}</text>')
+    s.append(f'<text x="{W - R}" y="16" text-anchor="end" fill="#8A94A8" '
+             f'font-family="Consolas">MAE={mae:.1f}bp 相关={corr:.3f} '
+             f'方向命中={hit:.1f}% n={len(d)}</text>')
+    s.append("</svg>")
+    return "".join(s)
+
+
 def make_html(df: pd.DataFrame, last: pd.Timestamp) -> None:
-    m10 = {"implied10": ("#D4A017", "7 5", "XGB"),
-           "impliedfu10": ("#3FB950", "7 5", "融合"),
-           "impliednn10": ("#58A6FF", "7 5", "NN(单seed)")}
-    m20 = {"implied20": ("#9467BD", "7 5", "XGB")}
-    p1 = _panel(df, 10, m10, None, "h10：三条模型预测隐含点位（虚线） vs 实际收益率（白实线）", last)
-    p2 = _panel(df, 20, m20, None, "h20：XGB 预测隐含点位（紫虚线） vs 实际收益率（白实线）", last)
+    p_xgb = _panel_one(df, 10, "implied10", "#D4A017", "XGB")
+    p_fu = _panel_one(df, 10, "impliedfu10", "#3FB950", "融合")
+    p_nn = _panel_one(df, 10, "impliednn10", "#58A6FF", "NN(单seed)")
+    p20 = _panel_one(df, 20, "implied20", "#9467BD", "XGB h20")
 
     d = df.dropna(subset=["p10"])
     ts = [pd.Timestamp(s) for s in d["asof"]]
@@ -322,8 +372,10 @@ svg{{width:100%;height:auto}}
 <span style="color:#58A6FF">╌ NN预测(单seed月频)</span>
 <span style="color:#9467BD">╌ XGB h20</span>
 <span style="color:#8A94A8">悬停数据点查看数值 · 逐期明细见 回测预测对比.csv</span></div>
-<div class="card">{p1}</div>
-<div class="card">{p2}</div>
+<div class="card">{p_xgb}</div>
+<div class="card">{p_fu}</div>
+<div class="card">{p_nn}</div>
+<div class="card">{p20}</div>
 <div class="card">{prob}</div>
 <div class="card"><b style="color:#fff">汇总指标</b><pre>{summary}</pre>
 <p style="color:#8A94A8;font-size:12px">口径：特征43v4nb、XGB21协议训练窗756条、NN按17脚本协议单种子月频近似；
@@ -347,6 +399,8 @@ def make_js(df: pd.DataFrame) -> None:
         "nn_dates": dn["asof"].tolist(),
         "nn": [round(v, 3) for v in dn["impliednn10"]],
         "fu": [round(v, 3) for v in dn["impliedfu10"]],
+        "nn_close": [round(v, 3) for v in dn["close"]],
+        "nn_actual": [round(v, 3) for v in dn["actual10"]],
         "summary": (OUT / "近两年回测对比_汇总.txt").read_text(encoding="utf-8"),
     }
     (OUT / "近两年回测对比_数据.json").write_text(
