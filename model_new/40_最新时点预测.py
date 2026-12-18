@@ -247,6 +247,91 @@ def predict_asof(feats: pd.DataFrame, y: pd.Series, asof: pd.Timestamp,
     return pd.DataFrame(rows)
 
 
+def backtest_card() -> str:
+    """近两年回测卡片：各模型(XGB/NN/融合)预测隐含点位 vs 实际收益率。
+    数据由 46_近两年回测对比.py 产出（近两年回测对比_数据.json），缺失时整卡省略。"""
+    f = OUT / "近两年回测对比_数据.json"
+    if not f.exists():
+        return ""
+    try:
+        d = json.loads(f.read_text(encoding="utf-8"))
+        dates = [pd.Timestamp(s) for s in d["dates"]]
+        assert len(dates) >= 2
+    except Exception:
+        return ""
+    nn_dates = [pd.Timestamp(s) for s in d.get("nn_dates", [])]
+    W, H, T, B, L, R = 1100, 300, 20, 40, 56, 16
+    t0, t1 = dates[0], dates[-1]
+    pools = [d["actual"], d["xgb"], d["close"]]
+    if d.get("fu"):
+        pools.append(d["fu"])
+    if d.get("nn"):
+        pools.append(d["nn"])
+    lo, hi_ = min(min(p) for p in pools) - 0.03, max(max(p) for p in pools) + 0.03
+
+    def X(t):
+        return L + (t - t0).total_seconds() / max((t1 - t0).total_seconds(), 1) * (W - L - R)
+
+    def Y(v):
+        return T + (hi_ - v) / (hi_ - lo) * (H - T - B)
+
+    s = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" '
+         f'style="width:100%;height:auto;background:#fff;border:1px solid #eee;'
+         f'border-radius:8px" preserveAspectRatio="xMidYMid meet" '
+         f'font-family="Microsoft YaHei" font-size="12" role="img">']
+    for v in np.linspace(lo, hi_, 5):
+        s.append(f'<line x1="{L}" y1="{Y(v):.0f}" x2="{W - R}" y2="{Y(v):.0f}" '
+                 f'stroke="#f0f0f0"/><text x="{L - 8}" y="{Y(v) + 4:.0f}" '
+                 f'text-anchor="end" fill="#666" font-family="Consolas">{v:.2f}</text>')
+    for t in pd.date_range(t0, t1, freq="QS"):
+        if t > t1:
+            break
+        s.append(f'<text x="{X(t):.0f}" y="{H - 14}" text-anchor="middle" '
+                 f'fill="#666" font-family="Consolas">{t.date()}</text>')
+    dd = [t for t, v in zip(dates, d["actual"]) if pd.notna(v)]
+    pts = " ".join(f"{X(t):.1f},{Y(v):.1f}" for t, v in zip(dates, d["actual"])
+                   if pd.notna(v))
+    s.append(f'<polyline points="{pts}" fill="none" stroke="#111" stroke-width="2.2"/>')
+    for t, v in zip(dd, [v for v in d["actual"] if pd.notna(v)]):
+        s.append(f'<circle cx="{X(t):.1f}" cy="{Y(v):.1f}" r="3" fill="#111">'
+                 f'<title>{t.date()} 实际(h10后) {v:.3f}</title></circle>')
+    for key, color, name, dts in [
+            ("xgb", "#D4A017", "XGB", dates),
+            ("fu", "#2ca02c", "融合", nn_dates),
+            ("nn", "#1f77b4", "NN(单seed)", nn_dates)]:
+        vals = d.get(key) or []
+        pts = " ".join(f"{X(t):.1f},{Y(v):.1f}" for t, v in zip(dts, vals) if pd.notna(v))
+        if not pts:
+            continue
+        s.append(f'<polyline points="{pts}" fill="none" stroke="{color}" '
+                 f'stroke-width="1.8" stroke-dasharray="7 5"/>')
+        for t, v in zip(dts, vals):
+            if pd.isna(v):
+                continue
+            s.append(f'<circle cx="{X(t):.1f}" cy="{Y(v):.1f}" r="2.6" fill="{color}">'
+                     f'<title>{t.date()} {name} {v:.3f}</title></circle>')
+    s.append(f'<text x="{L}" y="14" fill="#111" font-weight="bold">'
+             f'近两年回测（h10）：预测隐含点位（虚线） vs 实际收益率（黑实线）</text>')
+    s.append("</svg>")
+    summary = str(d.get("summary", "")).replace("&", "&amp;").replace("<", "&lt;")
+    return f"""
+<div class="card"><h3 style="margin:0 0 8px">近两年回测对比 · 各模型预测 vs 实际</h3>
+<div style="margin:0 0 6px;font-size:12px">
+<span style="color:#111"><b>━</b> 实际收益率</span>&nbsp;&nbsp;
+<span style="color:#D4A017"><b>╌</b> XGB预测</span>&nbsp;&nbsp;
+<span style="color:#2ca02c"><b>╌</b> 融合预测</span>&nbsp;&nbsp;
+<span style="color:#1f77b4"><b>╌</b> NN预测(单seed月频)</span>&nbsp;&nbsp;
+<span style="color:#888">悬停数据点可查看数值</span></div>
+{''.join(s)}
+<pre style="white-space:pre-wrap;font-family:Consolas,monospace;font-size:12px;
+color:#555;background:#f7f8fa;border:1px solid #eee;border-radius:6px;padding:10px;
+margin:10px 0 0">{summary}</pre>
+<p style="color:#888;font-size:12px;margin:8px 0 0">回测口径与生产一致：特征43v4nb、
+XGB21协议训练窗756条、隐含点位=当前值±(1-2p)×近730日|变动|中位数；
+训练标签严格截至预测时点前h个交易日（防前视）。逐期明细见 data_new/out/回测预测对比.csv，
+完整报告见 data_new/out/近两年回测对比.html。</p></div>"""
+
+
 def make_html(asof, ymode: str, sig: pd.DataFrame, y: pd.Series,
               hist: dict[str, pd.Series], llm: dict | None = None) -> None:
     """自包含SVG：收益率历史 + 融合模型的前向隐含点位射线（单面板简洁版）。
@@ -401,6 +486,7 @@ padding:6px 12px;text-align:center}}th{{background:#f5f7fa}}</style></head><body
 图中彩色虚线=融合模型的隐含点位预测路径（菱形=到期日预测值）；XGB与LLM修正数值见表格。</p></div>
 {llm_card}
 <div class="card">{''.join(svg)}</div>
+{backtest_card()}
 </body></html>"""
     HTML.write_text(html, encoding="utf-8")
 
