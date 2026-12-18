@@ -113,7 +113,13 @@ def main() -> None:
         if not dst.exists() or dst.stat().st_size <= 1000:
             raise RuntimeError("演示版PDF导出失败")
         out_pdf = OUT / f"时点预测演示_{asof}.pdf"
-        shutil.copyfile(dst, out_pdf)
+        try:
+            shutil.copyfile(dst, out_pdf)
+        except PermissionError:
+            out_pdf = OUT / f"时点预测演示_{asof}_更新版.pdf"
+            shutil.copyfile(dst, out_pdf)
+            print("[提示] 原PDF被占用(可能正在阅读器中打开)，已写入备用文件名；"
+                  "关闭阅读器后重跑本脚本即可刷新原文件。")
     print(f"演示版PDF: {out_pdf}  ({out_pdf.stat().st_size//1024} KB)")
 
 
