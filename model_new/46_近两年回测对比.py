@@ -35,7 +35,8 @@ SHEET_D = "滚动稳健标准化日频"
 YCOL = "中国:国债到期收益率:10年"
 FEATS_FILE = "43v4nb_features.csv"
 HORIZONS = [10, 20]
-LAB_FILES = {10: "43v3_labels_bin_h10.csv", 20: "43v3_labels_bin_h20.csv"}
+ALL_LABS = {5: "43v3_labels_bin.csv", 10: "43v3_labels_bin_h10.csv",
+            15: "43v3_labels_bin_h15.csv", 20: "43v3_labels_bin_h20.csv"}
 PARAMS = dict(max_depth=3, n_estimators=600, learning_rate=0.05,
               min_child_weight=8.0, reg_alpha=0.5, reg_lambda=2.0,
               subsample=0.8, colsample_bytree=0.8, tree_method="hist",
@@ -139,12 +140,12 @@ def main() -> None:
     feats_r = feats.join(reg)
     cols0 = list(feats.columns)
     cols1 = list(feats_r.columns)
-    joined = {h: feats.join(pd.read_csv(DATA / LAB_FILES[h],
+    joined = {h: feats.join(pd.read_csv(DATA / ALL_LABS[h],
                                         index_col=0, parse_dates=True), how="inner")
-              for h in HORIZONS}
-    joined_r = {h: feats_r.join(pd.read_csv(DATA / LAB_FILES[h],
+              for h in ALL_LABS}
+    joined_r = {h: feats_r.join(pd.read_csv(DATA / ALL_LABS[h],
                                             index_col=0, parse_dates=True), how="inner")
-                for h in HORIZONS}
+                for h in ALL_LABS}
     print(f"  特征 {feats.shape} + regime {reg.shape[1]} 列 | 收益率至 {y.index.max().date()}")
 
     last = dates[-1]
@@ -204,6 +205,29 @@ def main() -> None:
                               if np.isfinite(rec["q2"]) else np.nan)
         else:
             rec["actual20"] = rec["imp20v0"] = rec["imp20v2"] = np.nan
+        # ---- h5 / h15 V0（生产口径，四周期完整对照）----
+        for h, pk, ik, ak in [(5, "s5", "implied5", "actual5"),
+                              (15, "s15", "implied15", "actual15")]:
+            end = pos - h
+            rec[pk] = rec[ik] = rec[ak] = np.nan
+            if end < 0:
+                continue
+            chg_h = (y.shift(-h) - y).abs()
+            chg_h = chg_h[(chg_h.index <= asof)
+                          & (chg_h.index >= asof - pd.Timedelta(days=SPAN_DAYS))].dropna()
+            med_h = float(chg_h.median()) * 100
+            tr = joined[h].iloc[max(0, end - WIN + 1):end + 1]
+            tr = tr[tr["label"].notna() & tr["sample_weight"].notna()]
+            if len(tr) < MIN_TRAIN:
+                continue
+            m = xgb.XGBClassifier(**PARAMS)
+            m.fit(tr[cols0], tr["label"].astype(int), sample_weight=tr["sample_weight"])
+            p = float(m.predict_proba(feats.loc[[asof]])[:, 1][0])
+            rec[pk] = round(p, 3)
+            rec[ik] = round(float(y[asof]) + (1 - 2 * p) * med_h / 100, 4)
+            a_h = dates[min(pos + h, len(dates) - 1)]
+            rec[ak] = (round(float(y[a_h]), 4)
+                       if pd.notna(y.get(a_h, np.nan)) else np.nan)
         # ---- NN 月频 + 融合(用V2) ----
         rec["pnn10"] = rec["pfu10"] = np.nan
         rec["impliednn10"] = rec["impliedfu10"] = np.nan
@@ -297,6 +321,11 @@ def build_summary(df: pd.DataFrame) -> str:
     L += _hit_block(df, "imp20v0", "actual20", "V0 基线")
     L += _hit_block(df, "imp20v2", "actual20", "V2 改进版")
     L.append("")
+    if "implied5" in df.columns:
+        L.append("h5 / h15（V0 生产口径）：")
+        L += _hit_block(df, "implied5", "actual5", "h5 V0")
+        L += _hit_block(df, "implied15", "actual15", "h15 V0")
+        L.append("")
     L.append("L1 信号策略（V2 h10，死区子集；只统计模型表态的期数）：")
     L += _strategy_block(df)
     L.append("")
@@ -361,13 +390,17 @@ def _panel_one(df, h, key, color, name, act_col):
 
 
 def make_html(df: pd.DataFrame, last: pd.Timestamp) -> None:
-    panels = "".join(f'<div class="card">{p}</div>' for p in [
+    plist = [
         _panel_one(df, 10, "imp0", "#8A94A8", "XGB·基线(43v4nb,756单窗)", "actual10"),
         _panel_one(df, 10, "imp2", "#D4A017", "XGB·改进版(+regime特征+三窗融合)", "actual10"),
         _panel_one(df, 10, "impliedfu10", "#3FB950", "融合(改进XGB+NN)", "actual10"),
         _panel_one(df, 10, "impliednn10", "#58A6FF", "NN(单seed·月频)", "actual10"),
         _panel_one(df, 20, "imp20v2", "#9467BD", "XGB h20·改进版", "actual20"),
-    ])
+    ]
+    if "implied5" in df.columns:
+        plist += [_panel_one(df, 5, "implied5", "#E8A87C", "XGB h5·基线", "actual5"),
+                  _panel_one(df, 15, "implied15", "#8FB8DE", "XGB h15·基线", "actual15")]
+    panels = "".join(f'<div class="card">{p}</div>' for p in plist)
     d = df.dropna(subset=["p2"])
     ts = [pd.Timestamp(x) for x in d["asof"]]
     t0, t1 = ts[0], ts[-1]
