@@ -1,19 +1,19 @@
 # -*- coding: utf-8 -*-
 """
-46_近两年回测对比.py — 近两年 walk-forward 回测：各模型预测隐含点位 vs 实际收益率
+46_近两年回测对比.py — 近两年 walk-forward 回测：基线 vs 改进版（准确率提升方案落地）
 
-模型曲线（h10 为主）：
-  XGB   周频（每5个交易日一期）——21协议超参，与40一致
-  NN    月频（每21个交易日一期）——BiGRU(17脚本协议)单种子近似，控制算力
-  融合  =(XGB+NN)/2，在NN期上计算
-  实际  = asof 后 h 个交易日的真实收盘
-防前视加固（生产脚本 asof=末日天然满足，回测显式执行）：
-  - 训练标签截至 asof 前 h 个交易日（pos-h）；NN归一化/训练同窗
-  - 隐含点位的|变动|中位数窗口同样截至 asof-h
-输出：
-  data_new/out/回测预测对比.csv           逐期明细
-  data_new/out/近两年回测对比.html        多模型曲线报告（h10 四线/h20 两线/概率带）
-  data_new/out/近两年回测对比_数据.js     供 40/45 时点预测(演示)HTML 内嵌的数据
+改进方案（L0-L3）：
+  L0 口径：±2bp 死区（|实际变动|<2bp 记走平不计命中）、分年度指标、朴素基线对照
+  L1 策略：顺势过滤(20日动量同向才表态)、强置信分层(|p-0.5|>=0.2)、双过滤
+  L2 特征：运行时构建 regime 特征（动量20/60、波动率z、归一化趋势）——只用历史数据
+  L3 训练：多窗融合（504/756/1260 三窗概率平均）替代单756窗
+对照变体（h10）：
+  V0 基线   = 43v4nb 特征 + 756 单窗（与生产一致）
+  V1        = V0 + regime 特征（隔离特征贡献）
+  V2 改进版 = V1 + 三窗概率融合（完整改进）
+h20 只跑 V0 与 V2。NN 保持月频单种子；融合概率用 V2 XGB。
+防前视：训练标签截至 asof-h；regime 特征全部为滚动历史窗口。
+输出：回测预测对比.csv / 近两年回测对比.html(+日期副本) / 近两年回测对比_数据.json / _汇总.txt
 """
 
 from __future__ import annotations
@@ -41,10 +41,13 @@ PARAMS = dict(max_depth=3, n_estimators=600, learning_rate=0.05,
               subsample=0.8, colsample_bytree=0.8, tree_method="hist",
               random_state=42, eval_metric="logloss", n_jobs=4)
 WIN = 756
-STEP_XGB = 5        # XGB 回测步长：周频
-STEP_NN = 21        # NN 回测步长：月频（单种子近似，控算力）
+WINS_MULTI = [504, 756, 1260]     # L3 多窗
+STEP_XGB = 5
+STEP_NN = 21
 SPAN_DAYS = 730
 MIN_TRAIN = 300
+DEADZONE_BP = 2.0                 # L0 死区
+CONF_TH = 0.20                    # L1 强置信阈值
 
 
 def load_y() -> pd.Series:
@@ -58,6 +61,19 @@ def load_y() -> pd.Series:
     return df[YCOL].replace(0, pd.NA).dropna()
 
 
+def regime_features(y: pd.Series) -> pd.DataFrame:
+    """L2 regime 特征：全部滚动历史窗口，无未来数据"""
+    chd = (y - y.shift(1)) * 100
+    reg = pd.DataFrame(index=y.index)
+    reg["regime__mom20"] = (y - y.shift(20)) * 100
+    reg["regime__mom60"] = (y - y.shift(60)) * 100
+    vol20 = chd.rolling(20).std()
+    reg["regime__vol20_z"] = ((vol20 - vol20.rolling(250).mean())
+                              / (vol20.rolling(250).std() + 1e-9))
+    reg["regime__trend20"] = reg["regime__mom20"] / (vol20 * np.sqrt(20) + 1e-9)
+    return reg
+
+
 def load_nn17():
     spec = importlib.util.spec_from_file_location(
         "nn17", BASE / "model_nn" / "17_BiGRU训练_新基础数据_二分类.py")
@@ -66,17 +82,17 @@ def load_nn17():
     return mod
 
 
-def nn_proba_fold(nn17, feats_cols_arr: np.ndarray, lab, pos: int, h: int):
-    """单种子 NN：训练截至 pos-h，预测 pos 行；返回下行概率（与40协议一致，除种子数）"""
+def nn_proba_fold(nn17, feats: pd.DataFrame, lab, pos: int, h: int):
+    """单种子 NN：训练截至 pos-h，预测 pos 行（与40协议一致，除种子数）"""
     import torch
     from argparse import Namespace
-    y_all = lab["label"].reindex(feats_cols_arr.index)
-    w_all = lab["sample_weight"].reindex(feats_cols_arr.index)
+    y_all = lab["label"].reindex(feats.index)
+    w_all = lab["sample_weight"].reindex(feats.index)
     tr_hi = pos - h
     lo = max(0, pos - 1260)
-    mu = np.nanmean(feats_cols_arr.values[lo:tr_hi + 1], axis=0)
-    sd = np.nanstd(feats_cols_arr.values[lo:tr_hi + 1], axis=0) + 1e-8
-    Xs = np.clip(np.nan_to_num((feats_cols_arr.values - mu) / sd), -8, 8).astype(np.float32)
+    mu = np.nanmean(feats.values[lo:tr_hi + 1], axis=0)
+    sd = np.nanstd(feats.values[lo:tr_hi + 1], axis=0) + 1e-8
+    Xs = np.clip(np.nan_to_num((feats.values - mu) / sd), -8, 8).astype(np.float32)
     X_t = torch.from_numpy(Xs)
     y_arr = np.nan_to_num(y_all.values, nan=0).astype(int)
     w_arr = np.nan_to_num(w_all.values, nan=1.0).astype(float)
@@ -93,6 +109,20 @@ def nn_proba_fold(nn17, feats_cols_arr: np.ndarray, lab, pos: int, h: int):
     return float(nn17.predict_proba(model, X_t, np.array([pos]), args, device)[0])
 
 
+def _xgb_p(joined: pd.DataFrame, cols, end: int, wins, asof) -> float:
+    """训练(标签截至end)并预测asof；多窗时返回概率平均"""
+    ps = []
+    for w in wins:
+        tr = joined.iloc[max(0, end - w + 1):end + 1]
+        tr = tr[tr["label"].notna() & tr["sample_weight"].notna()]
+        if len(tr) < MIN_TRAIN:
+            continue
+        m = xgb.XGBClassifier(**PARAMS)
+        m.fit(tr[cols], tr["label"].astype(int), sample_weight=tr["sample_weight"])
+        ps.append(float(m.predict_proba(asof)[:, 1][0]))
+    return float(np.mean(ps)) if ps else float("nan")
+
+
 def main() -> None:
     if "--render-only" in sys.argv:
         df = pd.read_csv(OUT / "回测预测对比.csv")
@@ -105,11 +135,17 @@ def main() -> None:
     feats = pd.read_csv(DATA / FEATS_FILE, index_col=0, parse_dates=True)
     y = load_y()
     dates = feats.index
-    joined = {}
-    for h in HORIZONS:
-        lab = pd.read_csv(DATA / LAB_FILES[h], index_col=0, parse_dates=True)
-        joined[h] = feats.join(lab, how="inner")
-    print(f"  特征 {feats.shape[0]} 行 x {feats.shape[1]} 列 | 收益率至 {y.index.max().date()}")
+    reg = regime_features(y).reindex(dates).ffill()
+    feats_r = feats.join(reg)
+    cols0 = list(feats.columns)
+    cols1 = list(feats_r.columns)
+    joined = {h: feats.join(pd.read_csv(DATA / LAB_FILES[h],
+                                        index_col=0, parse_dates=True), how="inner")
+              for h in HORIZONS}
+    joined_r = {h: feats_r.join(pd.read_csv(DATA / LAB_FILES[h],
+                                            index_col=0, parse_dates=True), how="inner")
+                for h in HORIZONS}
+    print(f"  特征 {feats.shape} + regime {reg.shape[1]} 列 | 收益率至 {y.index.max().date()}")
 
     last = dates[-1]
     start_pos = max(int(np.searchsorted(dates, last - pd.Timedelta(days=SPAN_DAYS))), WIN // 2)
@@ -118,49 +154,57 @@ def main() -> None:
     xset, nset = set(asofs_x), set(asofs_n)
     all_asofs = sorted(xset | nset)
     print(f"[2/5] 回测区间 {all_asofs[0].date()} ~ {last.date()} | "
-          f"XGB {len(asofs_x)} 期(周频) | NN {len(asofs_n)} 期(月频,单种子近似) | "
-          f"总期数 {len(all_asofs)}")
+          f"XGB {len(asofs_x)} 期 | NN {len(asofs_n)} 期 | 总 {len(all_asofs)} 期")
 
     nn17 = load_nn17()
-    cols = feats.columns
     rows = []
     for k, asof in enumerate(all_asofs):
         pos = dates.get_loc(asof)
         if pd.isna(y.get(asof, np.nan)):
             continue
-        rec = {"asof": asof.date().isoformat(), "close": round(float(y[asof]), 4)}
-        chg10 = (y.shift(-10) - y).abs()
-        chg10 = chg10[(chg10.index <= asof)
-                      & (chg10.index >= asof - pd.Timedelta(days=SPAN_DAYS))].dropna()
-        med10 = float(chg10.median()) * 100
-        # ---- XGB h10 / h20（联合网格全量，保证融合同日可得）----
-        rec["p10"] = rec["p20"] = np.nan
-        rec["implied10"] = rec["implied20"] = np.nan
-        rec["actual10"] = rec["actual20"] = np.nan
-        a_pos = pos + 10                       # 真实值：全网格都算（NN/融合日期也要）
-        if a_pos < len(y) and np.isfinite(float(y.iloc[a_pos])):
-            rec["actual10"] = round(float(y.iloc[a_pos]), 4)
-        for h in HORIZONS:
-            end = pos - h
-            tr = joined[h].iloc[max(0, end - WIN + 1):end + 1]
-            tr = tr[tr["label"].notna() & tr["sample_weight"].notna()]
-            if len(tr) < MIN_TRAIN or end < 0:
-                continue
-            m = xgb.XGBClassifier(**PARAMS)
-            m.fit(tr[cols], tr["label"].astype(int),
-                  sample_weight=tr["sample_weight"])
-            p = float(m.predict_proba(feats.loc[[asof]])[:, 1][0])
-            chg = (y.shift(-h) - y).abs()
-            chg = chg[(chg.index <= asof)
-                      & (chg.index >= asof - pd.Timedelta(days=SPAN_DAYS))].dropna()
-            med_bp = float(chg.median()) * 100
-            rec[f"p{h}"] = round(p, 3)
-            rec[f"implied{h}"] = round(float(y[asof]) + (1 - 2 * p) * med_bp / 100, 4)
-            if h == 20:
-                a_pos = pos + h
-                act = float(y.iloc[a_pos]) if a_pos < len(y) else np.nan
-                rec["actual20"] = round(act, 4) if np.isfinite(act) else np.nan
-        # ---- NN h10（月频子集）----
+        rec = {"asof": asof.date().isoformat(), "close": round(float(y[asof]), 4),
+               "mom20": round(float(reg.loc[asof, "regime__mom20"]), 2)}
+        chg = (y.shift(-10) - y).abs()
+        chg = chg[(chg.index <= asof)
+                  & (chg.index >= asof - pd.Timedelta(days=SPAN_DAYS))].dropna()
+        med10 = float(chg.median()) * 100
+        a_date = dates[min(pos + 10, len(dates) - 1)]
+        rec["actual10"] = (round(float(y[a_date]), 4)
+                           if pd.notna(y.get(a_date, np.nan)) else np.nan)
+        # ---- h10 变体 V0/V1/V2 ----
+        end = pos - 10
+        rec["p0"] = rec["p1"] = rec["p2"] = np.nan
+        if end >= 0:
+            xrow = feats.loc[[asof]]
+            xrrow = feats_r.loc[[asof]]
+            rec["p0"] = round(_xgb_p(joined[10], cols0, end, [WIN], xrow), 3)
+            rec["p1"] = round(_xgb_p(joined_r[10], cols1, end, [WIN], xrrow), 3)
+            rec["p2"] = round(_xgb_p(joined_r[10], cols1, end, WINS_MULTI, xrrow), 3)
+        for tag, p in [("imp0", "p0"), ("imp1", "p1"), ("imp2", "p2")]:
+            rec[tag] = (round(float(y[asof]) + (1 - 2 * rec[p]) * med10 / 100, 4)
+                        if np.isfinite(rec[p]) else np.nan)
+        # ---- h20 V0/V2 ----
+        end20 = pos - 20
+        rec["q0"] = rec["q2"] = np.nan
+        if end20 >= 0:
+            chg20 = (y.shift(-20) - y).abs()
+            chg20 = chg20[(chg20.index <= asof)
+                          & (chg20.index >= asof - pd.Timedelta(days=SPAN_DAYS))].dropna()
+            med20 = float(chg20.median()) * 100
+            xrow = feats.loc[[asof]]
+            xrrow = feats_r.loc[[asof]]
+            rec["q0"] = round(_xgb_p(joined[20], cols0, end20, [WIN], xrow), 3)
+            rec["q2"] = round(_xgb_p(joined_r[20], cols1, end20, WINS_MULTI, xrrow), 3)
+            a20 = dates[min(pos + 20, len(dates) - 1)]
+            rec["actual20"] = (round(float(y[a20]), 4)
+                               if pd.notna(y.get(a20, np.nan)) else np.nan)
+            rec["imp20v0"] = (round(float(y[asof]) + (1 - 2 * rec["q0"]) * med20 / 100, 4)
+                              if np.isfinite(rec["q0"]) else np.nan)
+            rec["imp20v2"] = (round(float(y[asof]) + (1 - 2 * rec["q2"]) * med20 / 100, 4)
+                              if np.isfinite(rec["q2"]) else np.nan)
+        else:
+            rec["actual20"] = rec["imp20v0"] = rec["imp20v2"] = np.nan
+        # ---- NN 月频 + 融合(用V2) ----
         rec["pnn10"] = rec["pfu10"] = np.nan
         rec["impliednn10"] = rec["impliedfu10"] = np.nan
         if asof in nset:
@@ -170,8 +214,8 @@ def main() -> None:
                     rec["pnn10"] = round(pn, 3)
                     rec["impliednn10"] = round(
                         float(y[asof]) + (1 - 2 * pn) * med10 / 100, 4)
-                    if np.isfinite(rec["p10"]):
-                        pf = (rec["p10"] + pn) / 2
+                    if np.isfinite(rec["p2"]):
+                        pf = (rec["p2"] + pn) / 2
                         rec["pfu10"] = round(pf, 3)
                         rec["impliedfu10"] = round(
                             float(y[asof]) + (1 - 2 * pf) * med10 / 100, 4)
@@ -179,110 +223,103 @@ def main() -> None:
                 print(f"  [NN失败 {asof.date()}] {exc}")
         rows.append(rec)
         if (k + 1) % 10 == 0:
-            print(f"  ... {k + 1}/{len(all_asofs)} 期完成 "
-                  f"(NN已算 {int(pd.DataFrame(rows)['pnn10'].notna().sum())} 期)")
+            print(f"  ... {k + 1}/{len(all_asofs)} 期完成")
 
     df = pd.DataFrame(rows)
     df.to_csv(OUT / "回测预测对比.csv", index=False, encoding="utf-8-sig")
     print(f"[3/5] 明细落盘（{len(df)} 行）")
 
-    lines = ["近两年 walk-forward 回测（XGB周频/NN月频单种子近似/融合=(XGB+NN)/2）",
-             "标签截至 asof-h 防前视；隐含点位=当前值±(1-2p)×近730日|变动|中位数（与40一致）", ""]
-    for h in HORIZONS:
-        d = df.dropna(subset=[f"implied{h}", f"actual{h}"])
-        if len(d):
-            mae = (d[f"implied{h}"] - d[f"actual{h}"]).abs().mean() * 100
-            corr = np.corrcoef(d[f"implied{h}"], d[f"actual{h}"])[0, 1]
-            hit = (np.sign(d[f"implied{h}"] - d["close"])
-                   == np.sign(d[f"actual{h}"] - d["close"])).mean()
-            lines.append(f"h{h} XGB: 有效{len(d)}期 | MAE={mae:.1f}bp | "
-                         f"相关={corr:.3f} | 方向命中={hit * 100:.1f}%")
-    dn = df.dropna(subset=["impliednn10", "actual10"])
-    if len(dn):
-        for key, name in [("impliednn10", "NN(单seed)"), ("impliedfu10", "融合")]:
-            mae = (dn[key] - dn["actual10"]).abs().mean() * 100
-            corr = np.corrcoef(dn[key], dn["actual10"])[0, 1]
-            hit = (np.sign(dn[key] - dn["close"])
-                   == np.sign(dn["actual10"] - dn["close"])).mean()
-            lines.append(f"h10 {name}: 有效{len(dn)}期 | MAE={mae:.1f}bp | "
-                         f"相关={corr:.3f} | 方向命中={hit * 100:.1f}%")
-    summary = "\n".join(lines)
+    summary = build_summary(df)
     print(summary)
     (OUT / "近两年回测对比_汇总.txt").write_text(summary, encoding="utf-8")
 
-    print("[4/5] 生成多模型曲线报告 HTML ...")
+    print("[4/5] 生成报告 HTML ...")
     make_html(df, last)
-    print("[5/5] 生成内嵌数据 JS ...")
+    print("[5/5] 生成内嵌数据 JSON ...")
     make_js(df)
-    print("  输出: 近两年回测对比.html / 近两年回测对比_数据.js / 回测预测对比.csv")
+    print("  完成")
 
 
-def _panel(df, h, model_keys, colors, title, last):
-    act_col = "actual10" if h == 10 else f"actual{h}"
-    d = df.dropna(subset=[act_col]).copy()
-    if not len(d):
-        return "<p>无数据</p>"
-    W, Hh, T, B, L, R = 1060, 320, 22, 46, 56, 14
-    ts = [pd.Timestamp(s) for s in d["asof"]]
-    t0, t1 = ts[0], ts[-1]
-    vals = [d["actual10" if h == 10 else f"actual{h}"], d["close"]] + \
-           [d[k] for k in model_keys]
-    lo = min(v.min() for v in vals) - 0.03
-    hi_ = max(v.max() for v in vals) + 0.03
-
-    def X(t):
-        return L + (t - t0).total_seconds() / max((t1 - t0).total_seconds(), 1) * (W - L - R)
-
-    def Y(v):
-        return T + (hi_ - v) / (hi_ - lo) * (Hh - T - B)
-
-    s = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{Hh}" '
-         f'font-family="Microsoft YaHei" font-size="12" style="background:#0B111C;'
-         f'border-radius:10px">']
-    for v in np.linspace(lo, hi_, 5):
-        s.append(f'<line x1="{L}" y1="{Y(v):.0f}" x2="{W - R}" y2="{Y(v):.0f}" '
-                 f'stroke="#1B2438"/><text x="{L - 8}" y="{Y(v) + 4:.0f}" '
-                 f'text-anchor="end" fill="#556074" font-family="Consolas">{v:.2f}</text>')
-    for i in range(0, len(ts), max(1, len(ts) // 8)):
-        s.append(f'<text x="{X(ts[i]):.0f}" y="{Hh - 16}" text-anchor="middle" '
-                 f'fill="#556074" font-family="Consolas">{ts[i].date()}</text>')
-    act_col = "actual10" if h == 10 else f"actual{h}"
-    dd = d.dropna(subset=[act_col])
-    pts = " ".join(f"{X(pd.Timestamp(r['asof'])):.1f},{Y(r[act_col]):.1f}"
-                   for _, r in dd.iterrows())
-    s.append(f'<polyline points="{pts}" fill="none" stroke="#E8ECF4" stroke-width="2.4"/>')
-    for _, r in dd.iterrows():
-        s.append(f'<circle cx="{X(pd.Timestamp(r["asof"])):.1f}" '
-                 f'cy="{Y(r[act_col]):.1f}" r="3" fill="#E8ECF4">'
-                 f'<title>{r["asof"]} 实际(h{h}后) {r[act_col]:.3f}</title></circle>')
-    for key, (color, dash, name) in model_keys.items():
-        dd = d.dropna(subset=[key])
-        pts = " ".join(f"{X(pd.Timestamp(r['asof'])):.1f},{Y(r[key]):.1f}"
-                       for _, r in dd.iterrows())
-        da = f'stroke-dasharray="{dash}"' if dash else ""
-        s.append(f'<polyline points="{pts}" fill="none" stroke="{color}" '
-                 f'stroke-width="2" {da}/>')
-        for _, r in dd.iterrows():
-            s.append(f'<circle cx="{X(pd.Timestamp(r["asof"])):.1f}" '
-                     f'cy="{Y(r[key]):.1f}" r="2.6" fill="{color}">'
-                     f'<title>{r["asof"]} {name} {r[key]:.3f}</title></circle>')
-    s.append(f'<text x="{L}" y="14" fill="#fff" font-weight="bold">{title}</text>')
-    s.append("</svg>")
-    return "".join(s)
+def _hit_block(d: pd.DataFrame, imp: str, act: str, name: str) -> list[str]:
+    """L0 口径：严格命中 + 死区(>=2bp)命中 + 朴素基线，分年度"""
+    out = []
+    dd = d.dropna(subset=[imp, act]).copy()
+    dd["move"] = (dd[act] - dd["close"]) * 100
+    dd["pred_dn"] = dd[imp] < dd["close"]
+    dd["act_dn"] = dd["move"] < 0
+    dd["hit"] = dd["pred_dn"] == dd["act_dn"]
+    strict = dd["hit"].mean() * 100
+    naive = dd["act_dn"].mean() * 100
+    s = dd[dd["move"].abs() >= DEADZONE_BP]
+    big_hit = s["hit"].mean() * 100 if len(s) else float("nan")
+    big_naive = s["act_dn"].mean() * 100 if len(s) else float("nan")
+    out.append(f"  {name}: 严格命中 {strict:.1f}% | ≥{DEADZONE_BP:.0f}bp "
+               f"{big_hit:.1f}% (n={len(s)}, 朴素基线 {big_naive:.1f}%)")
+    for yr, g in s.groupby(s["asof"].str[:4]):
+        out.append(f"     {yr}: 命中 {g['hit'].mean() * 100:.0f}% "
+                   f"(n={len(g)}, 朴素 {g['act_dn'].mean() * 100:.0f}%)")
+    return out
 
 
-def _panel_one(df, h: int, key: str, color: str, name: str) -> str:
-    """单模型独立面板：该模型预测隐含点位 vs 实际收益率，标题带逐模型指标"""
-    act_col = f"actual{h}"
+def _strategy_block(d: pd.DataFrame) -> list[str]:
+    """L1 策略过滤：顺势 / 强置信 / 双过滤（V2 h10，死区子集）"""
+    out = []
+    dd = d.dropna(subset=["imp2", "actual10", "mom20"]).copy()
+    dd["move"] = (dd["actual10"] - dd["close"]) * 100
+    dd = dd[dd["move"].abs() >= DEADZONE_BP]
+    dd["pred_dn"] = dd["imp2"] < dd["close"]
+    dd["act_dn"] = dd["move"] < 0
+    dd["hit"] = dd["pred_dn"] == dd["act_dn"]
+    dd["mom_dn"] = dd["mom20"] < 0
+    dd["agree"] = dd["pred_dn"] == dd["mom_dn"]
+    dd["conf"] = (dd["p2"] - 0.5).abs()
+    n = len(dd)
+    for name, mask in [("顺势过滤(20日动量同向)", dd["agree"]),
+                       (f"强置信(|p-0.5|≥{CONF_TH})", dd["conf"] >= CONF_TH),
+                       ("双过滤(顺势+强置信)", dd["agree"] & (dd["conf"] >= CONF_TH))]:
+        g = dd[mask]
+        if len(g):
+            out.append(f"  {name}: 命中 {g['hit'].mean() * 100:.1f}% "
+                       f"(n={len(g)}, 覆盖率 {len(g) / n * 100:.0f}%)")
+    return out
+
+
+def build_summary(df: pd.DataFrame) -> str:
+    L = ["近两年回测改进对比（防前视：标签截至asof-h；死区=|实际变动|<2bp不计命中）", ""]
+    L.append("h10 变体对照（|Δ|≥2bp 子集）：")
+    for imp, act, name in [("imp0", "actual10", "V0 基线(43v4nb,756单窗)"),
+                           ("imp1", "actual10", "V1 +regime特征"),
+                           ("imp2", "actual10", "V2 改进版(regime+三窗融合)"),
+                           ("impliedfu10", "actual10", "融合(V2 XGB+NN)")]:
+        L += _hit_block(df, imp, act, name)
+    L.append("")
+    L.append("h20 变体对照：")
+    L += _hit_block(df, "imp20v0", "actual20", "V0 基线")
+    L += _hit_block(df, "imp20v2", "actual20", "V2 改进版")
+    L.append("")
+    L.append("L1 信号策略（V2 h10，死区子集；只统计模型表态的期数）：")
+    L += _strategy_block(df)
+    L.append("")
+    L.append("NN(单seed·月频)参考：")
+    L += _hit_block(df, "impliednn10", "actual10", "NN")
+    L.append("")
+    L.append("说明：V0与生产口径一致；V1隔离特征贡献；V2为完整改进。")
+    L.append("改进项：L0死区与基线对照 / L1顺势+置信分层 / L2动量与波动regime特征 / L3三窗概率融合。")
+    return "\n".join(L)
+
+
+def _panel_one(df, h, key, color, name, act_col):
     d = df.dropna(subset=[act_col, key]).copy()
     if not len(d):
         return "<p>无数据</p>"
     mae = (d[key] - d[act_col]).abs().mean() * 100
     corr = np.corrcoef(d[key], d[act_col])[0, 1]
-    hit = (np.sign(d[key] - d["close"])
-           == np.sign(d[act_col] - d["close"])).mean() * 100
+    move = (d[act_col] - d["close"]) * 100
+    s = move.abs() >= DEADZONE_BP
+    hit = ((d[key] < d["close"]) == (move < 0))[s]
+    hitr = hit.mean() * 100 if len(hit) else float("nan")
     W, Hh, T, B, L, R = 1060, 300, 30, 46, 56, 14
-    ts = [pd.Timestamp(s) for s in d["asof"]]
+    ts = [pd.Timestamp(x) for x in d["asof"]]
     t0, t1 = ts[0], ts[-1]
     lo = min(d[key].min(), d[act_col].min(), d["close"].min()) - 0.03
     hi_ = max(d[key].max(), d[act_col].max(), d["close"].max()) + 0.03
@@ -293,68 +330,70 @@ def _panel_one(df, h: int, key: str, color: str, name: str) -> str:
     def Y(v):
         return T + (hi_ - v) / (hi_ - lo) * (Hh - T - B)
 
-    s = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {Hh}" '
-         f'style="width:100%;height:auto;background:#0B111C;border-radius:10px" '
-         f'font-family="Microsoft YaHei" font-size="12">']
+    s_ = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {Hh}" '
+          f'style="width:100%;height:auto;background:#0B111C;border-radius:10px" '
+          f'font-family="Microsoft YaHei" font-size="12">']
     for v in np.linspace(lo, hi_, 5):
-        s.append(f'<line x1="{L}" y1="{Y(v):.0f}" x2="{W - R}" y2="{Y(v):.0f}" '
-                 f'stroke="#1B2438"/><text x="{L - 8}" y="{Y(v) + 4:.0f}" '
-                 f'text-anchor="end" fill="#556074" font-family="Consolas">{v:.2f}</text>')
+        s_.append(f'<line x1="{L}" y1="{Y(v):.0f}" x2="{W - R}" y2="{Y(v):.0f}" '
+                  f'stroke="#1B2438"/><text x="{L - 8}" y="{Y(v) + 4:.0f}" '
+                  f'text-anchor="end" fill="#556074" font-family="Consolas">{v:.2f}</text>')
     for i in range(0, len(ts), max(1, len(ts) // 8)):
-        s.append(f'<text x="{X(ts[i]):.0f}" y="{Hh - 16}" text-anchor="middle" '
-                 f'fill="#556074" font-family="Consolas">{ts[i].date()}</text>')
+        s_.append(f'<text x="{X(ts[i]):.0f}" y="{Hh - 16}" text-anchor="middle" '
+                  f'fill="#556074" font-family="Consolas">{ts[i].date()}</text>')
     pts = " ".join(f"{X(t):.1f},{Y(v):.1f}" for t, v in zip(ts, d[act_col]))
-    s.append(f'<polyline points="{pts}" fill="none" stroke="#E8ECF4" stroke-width="2.2"/>')
+    s_.append(f'<polyline points="{pts}" fill="none" stroke="#E8ECF4" stroke-width="2.2"/>')
     for t, v in zip(ts, d[act_col]):
-        s.append(f'<circle cx="{X(t):.1f}" cy="{Y(v):.1f}" r="3" fill="#E8ECF4">'
-                 f'<title>{t.date()} 实际(h{h}后) {v:.3f}</title></circle>')
+        s_.append(f'<circle cx="{X(t):.1f}" cy="{Y(v):.1f}" r="3" fill="#E8ECF4">'
+                  f'<title>{t.date()} 实际 {v:.3f}</title></circle>')
     pts = " ".join(f"{X(t):.1f},{Y(v):.1f}" for t, v in zip(ts, d[key]))
-    s.append(f'<polyline points="{pts}" fill="none" stroke="{color}" '
-             f'stroke-width="2" stroke-dasharray="7 5"/>')
+    s_.append(f'<polyline points="{pts}" fill="none" stroke="{color}" '
+              f'stroke-width="2" stroke-dasharray="7 5"/>')
     for t, v in zip(ts, d[key]):
-        s.append(f'<circle cx="{X(t):.1f}" cy="{Y(v):.1f}" r="2.8" fill="{color}">'
-                 f'<title>{t.date()} {name}预测 {v:.3f}</title></circle>')
-    s.append(f'<text x="{L}" y="16" fill="#fff" font-weight="bold">'
-             f'{name}（{color}虚线）预测隐含点位 vs 实际收益率（白实线）· h{h}</text>')
-    s.append(f'<text x="{W - R}" y="16" text-anchor="end" fill="#8A94A8" '
-             f'font-family="Consolas">MAE={mae:.1f}bp 相关={corr:.3f} '
-             f'方向命中={hit:.1f}% n={len(d)}</text>')
-    s.append("</svg>")
-    return "".join(s)
+        s_.append(f'<circle cx="{X(t):.1f}" cy="{Y(v):.1f}" r="2.8" fill="{color}">'
+                 f'<title>{t.date()} {name} {v:.3f}</title></circle>')
+    s_.append(f'<text x="{L}" y="16" fill="#fff" font-weight="bold">'
+              f'{name}（虚线） vs 实际收益率（白实线）</text>')
+    s_.append(f'<text x="{W - R}" y="16" text-anchor="end" fill="#8A94A8" '
+              f'font-family="Consolas">MAE={mae:.1f}bp ≥2bp命中={hitr:.0f}% '
+              f'n={int(s.sum())}</text>')
+    s_.append("</svg>")
+    return "".join(s_)
 
 
 def make_html(df: pd.DataFrame, last: pd.Timestamp) -> None:
-    p_xgb = _panel_one(df, 10, "implied10", "#D4A017", "XGB")
-    p_fu = _panel_one(df, 10, "impliedfu10", "#3FB950", "融合")
-    p_nn = _panel_one(df, 10, "impliednn10", "#58A6FF", "NN(单seed)")
-    p20 = _panel_one(df, 20, "implied20", "#9467BD", "XGB h20")
-
-    d = df.dropna(subset=["p10"])
-    ts = [pd.Timestamp(s) for s in d["asof"]]
+    panels = "".join(f'<div class="card">{p}</div>' for p in [
+        _panel_one(df, 10, "imp0", "#8A94A8", "XGB·基线(43v4nb,756单窗)", "actual10"),
+        _panel_one(df, 10, "imp2", "#D4A017", "XGB·改进版(+regime特征+三窗融合)", "actual10"),
+        _panel_one(df, 10, "impliedfu10", "#3FB950", "融合(改进XGB+NN)", "actual10"),
+        _panel_one(df, 10, "impliednn10", "#58A6FF", "NN(单seed·月频)", "actual10"),
+        _panel_one(df, 20, "imp20v2", "#9467BD", "XGB h20·改进版", "actual20"),
+    ])
+    d = df.dropna(subset=["p2"])
+    ts = [pd.Timestamp(x) for x in d["asof"]]
     t0, t1 = ts[0], ts[-1]
     W, Hh, T, B, L, R = 1060, 150, 14, 40, 56, 14
     X = lambda t: L + (t - t0).total_seconds() / max((t1 - t0).total_seconds(), 1) * (W - L - R)
     Y = lambda v: T + (1 - v) * (Hh - T - B)
-    s = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{Hh}" '
-         f'font-family="Microsoft YaHei" font-size="12" style="background:#0B111C;'
-         f'border-radius:10px">']
+    s = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {Hh}" '
+         f'style="width:100%;height:auto;background:#0B111C;border-radius:10px" '
+         f'font-family="Microsoft YaHei" font-size="12">']
     s.append(f'<line x1="{L}" y1="{Y(0.5):.0f}" x2="{W - R}" y2="{Y(0.5):.0f}" '
              f'stroke="#39435C" stroke-dasharray="4 4"/>'
              f'<text x="{L - 8}" y="{Y(0.5) + 4:.0f}" text-anchor="end" fill="#556074" '
              f'font-family="Consolas">0.5</text>')
-    pts = " ".join(f"{X(t):.1f},{Y(v):.1f}" for t, v in zip(ts, d["p10"]))
+    pts = " ".join(f"{X(t):.1f},{Y(v):.1f}" for t, v in zip(ts, d["p2"]))
     s.append(f'<polyline points="{pts}" fill="none" stroke="#3FB950" stroke-width="1.6"/>')
-    for t, v in zip(ts, d["p10"]):
+    for t, v in zip(ts, d["p2"]):
         col = "#3FB950" if v >= 0.5 else "#E5534B"
         s.append(f'<circle cx="{X(t):.1f}" cy="{Y(v):.1f}" r="2.5" fill="{col}">'
-                 f'<title>{t.date()} XGB下行概率 {v:.2f}</title></circle>')
+                 f'<title>{t.date()} 改进版下行概率 {v:.2f}</title></circle>')
     s.append(f'<text x="{L}" y="12" fill="#fff" font-weight="bold">'
-             f'h10 XGB 下行概率（>0.5 看下行）</text></svg>')
+             f'h10 改进版下行概率（>0.5 看下行）</text></svg>')
     prob = "".join(s)
 
     summary = (OUT / "近两年回测对比_汇总.txt").read_text(encoding="utf-8")
     html = f"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
-<title>近两年回测对比 · 各模型预测隐含点位 vs 实际收益率</title><style>
+<title>近两年回测改进对比 · 基线 vs 改进版</title><style>
 body{{font-family:'Microsoft YaHei';margin:24px;background:#0E1420;color:#D8DEE9}}
 h1{{color:#fff;font-size:22px}} h1 b{{color:#D4A017}}
 .card{{background:#161E2E;border:1px solid #24304A;border-radius:12px;padding:16px;
@@ -364,38 +403,34 @@ background:#0B111C;border:1px solid #24304A;border-radius:8px;padding:12px}}
 .lg span{{margin-right:18px;font-size:12.5px}}
 svg{{width:100%;height:auto}}
 </style></head><body>
-<h1>近两年回测对比 · <b>各模型预测隐含点位 vs 实际收益率</b></h1>
+<h1>近两年回测改进对比 · <b>基线 vs 改进版（L0-L3方案落地）</b></h1>
 <div class="card lg">
-<span style="color:#E8ECF4">━ 实际收益率（真实值）</span>
-<span style="color:#D4A017">╌ XGB预测</span>
-<span style="color:#3FB950">╌ 融合预测</span>
-<span style="color:#58A6FF">╌ NN预测(单seed月频)</span>
-<span style="color:#9467BD">╌ XGB h20</span>
-<span style="color:#8A94A8">悬停数据点查看数值 · 逐期明细见 回测预测对比.csv</span></div>
-<div class="card">{p_xgb}</div>
-<div class="card">{p_fu}</div>
-<div class="card">{p_nn}</div>
-<div class="card">{p20}</div>
+<span style="color:#8A94A8">╌ XGB基线</span>
+<span style="color:#D4A017">╌ XGB改进版</span>
+<span style="color:#3FB950">╌ 融合</span>
+<span style="color:#58A6FF">╌ NN</span>
+<span style="color:#9467BD">╌ h20改进</span>
+<span style="color:#8A94A8">白实线=实际 · 悬停看数值 · 命中判定含2bp死区</span></div>
+{panels}
 <div class="card">{prob}</div>
-<div class="card"><b style="color:#fff">汇总指标</b><pre>{summary}</pre>
-<p style="color:#8A94A8;font-size:12px">口径：特征43v4nb、XGB21协议训练窗756条、NN按17脚本协议单种子月频近似；
-预测值=隐含点位=当前值±(1-2p)×近730日|该周期变动|中位数（与生产口径一致）；
-真实值=h个交易日后的实际收盘。生产版（3种子NN）仅对最新时点输出，不做历史逐期复算。</p></div>
+<div class="card"><b style="color:#fff">汇总指标（含变体对照/分年度/朴素基线/L1策略过滤）</b>
+<pre>{summary}</pre></div>
 </body></html>"""
     (OUT / "近两年回测对比.html").write_text(html, encoding="utf-8")
     (OUT / f"近两年回测对比_{last.date():%Y-%m-%d}.html").write_text(html, encoding="utf-8")
 
 
 def make_js(df: pd.DataFrame) -> None:
-    """40/45 内嵌数据（JSON）：近两年 h10 各模型隐含点位 + 实际"""
+    """40/45 内嵌数据：xgb=V0生产口径曲线，xgb2=改进版留档，附对照摘要"""
     import json
-    d = df.dropna(subset=["implied10", "actual10"]).copy()
+    d = df.dropna(subset=["imp2", "actual10"]).copy()
     dn = d.dropna(subset=["impliedfu10"])
     payload = {
         "dates": d["asof"].tolist(),
         "close": [round(v, 3) for v in d["close"]],
         "actual": [round(v, 3) for v in d["actual10"]],
-        "xgb": [round(v, 3) for v in d["implied10"]],
+        "xgb": [round(v, 3) for v in d["imp0"]],
+        "xgb2": [round(v, 3) for v in d["imp2"]],
         "nn_dates": dn["asof"].tolist(),
         "nn": [round(v, 3) for v in dn["impliednn10"]],
         "fu": [round(v, 3) for v in dn["impliedfu10"]],
