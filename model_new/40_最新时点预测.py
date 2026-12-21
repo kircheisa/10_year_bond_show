@@ -363,27 +363,55 @@ def load_meta_switch(asof: pd.Timestamp) -> dict | None:
     return None
 
 
-def apply_meta_switch(sig: pd.DataFrame, meta: dict | None) -> pd.DataFrame:
-    """触发时按在线元规则修正信号：h10/h15/h20 下行→上行；h5 判下行需融合概率≥0.9。
-    概率数值保持透明不变，仅翻转信号表述；台账记录修正后信号供44对账。"""
-    if not meta or not meta.get("triggered"):
-        sig["震荡市开关"] = "未触发" if meta else "-"
+def apply_meta_switch(sig: pd.DataFrame, meta: dict | None,
+                      y: pd.Series | None = None,
+                      asof: pd.Timestamp | None = None) -> pd.DataFrame:
+    """信号策略两层：
+    1) 震荡市自适应开关（触发时）：h10/h15/h20 下行→上行；h5 判下行需融合概率≥0.9；
+    2) 顺势闸门（仅开关未触发时）：模型方向与20日动量相反 → 改判"观望(逆势回避)"。
+    概率数值保持透明不变；台账记录最终信号供44对账（44按概率列打分，不受展示影响）。"""
+    def mom20_dn():
+        if y is None or asof is None:
+            return None
+        try:
+            pos = y.index.get_loc(asof)
+            if pos < 20:
+                return None
+            return (float(y.iloc[pos]) - float(y.iloc[pos - 20])) < 0
+        except Exception:
+            return None
+
+    if meta and meta.get("triggered"):
+        h5_thr = float(meta.get("h5_action_thr", 0.9))
+        for i, r in sig.iterrows():
+            h = r["周期"]
+            was = str(r.get("融合信号", ""))
+            if h == "h5":
+                flip = was.startswith("下行") and (pd.isna(r.get("融合概率"))
+                                                    or r["融合概率"] < h5_thr)
+            else:
+                flip = was.startswith("下行")
+            if flip:
+                sig.at[i, "信号"] = "上行(债跌)"
+                sig.at[i, "融合信号"] = "上行(债跌)"
+                sig.at[i, "震荡市开关"] = (f"已触发·下行→上行(近{meta.get('K')}已兑现"
+                                           f"命中{meta.get('acc_recent'):.2f}<阈值)")
+            else:
+                sig.at[i, "震荡市开关"] = "已触发·本信号未变"
         return sig
-    h5_thr = float(meta.get("h5_action_thr", 0.9))
+    mdn = mom20_dn()
+    if mdn is None:
+        sig["震荡市开关"] = "-"
+        return sig
     for i, r in sig.iterrows():
-        h = r["周期"]
         was = str(r.get("融合信号", ""))
-        if h == "h5":
-            flip = was.startswith("下行") and (pd.isna(r.get("融合概率"))
-                                                or r["融合概率"] < h5_thr)
+        pred_dn = was.startswith("下行")
+        if pred_dn != mdn:
+            sig.at[i, "信号"] = "观望(逆势回避)"
+            sig.at[i, "融合信号"] = "观望(逆势回避)"
+            sig.at[i, "震荡市开关"] = "顺势闸门·逆势观望"
         else:
-            flip = was.startswith("下行")
-        if flip:
-            sig.at[i, "信号"] = "上行(债跌)"
-            sig.at[i, "融合信号"] = "上行(债跌)"
-            sig.at[i, "震荡市开关"] = f"已触发·下行→上行(近{meta.get('K')}已兑现命中{meta.get('acc_recent'):.2f}<阈值)"
-        else:
-            sig.at[i, "震荡市开关"] = "已触发·本信号未变"
+            sig.at[i, "震荡市开关"] = "顺势·信号保留"
     return sig
 
 
@@ -622,7 +650,7 @@ def main() -> None:
     sig = predict_asof(feats, y, asof,
                        with_nn=not args.no_nn, retrain=args.retrain)
     meta = load_meta_switch(asof)
-    sig = apply_meta_switch(sig, meta)
+    sig = apply_meta_switch(sig, meta, y, asof)
     sig.insert(0, "发出日", asof.date().isoformat())
     sig.insert(1, "特征口径", ymode)
     sig.insert(2, "当日收益率", round(y[asof], 4))
