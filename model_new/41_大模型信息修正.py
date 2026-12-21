@@ -337,7 +337,8 @@ def main() -> None:
                 dd["date"] = pd.to_datetime(dd["date"])
                 hist[f"XGB h{h}"] = dd.set_index("date")["proba_down"]
         m40.make_html(pd.Timestamp(asof), ymode, sig_aug, y, hist,
-                      llm={"model": MODEL, **op, "新闻样本": news})
+                      llm={"model": MODEL, **op, "新闻样本": news},
+                      meta=m40.load_meta_switch(pd.Timestamp(asof)))
         print(f"HTML已更新: {html_path}")
     print("注: LLM修正为有界小幅倾斜(±0.08)，未经历史回测验证，仅供参考。")
 

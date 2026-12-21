@@ -128,6 +128,8 @@ def main() -> None:
     if "--render-only" in sys.argv:
         df = pd.read_csv(OUT / "回测预测对比.csv")
         last = pd.Timestamp(df["asof"].max())
+        summary = build_summary(df)
+        (OUT / "近两年回测对比_汇总.txt").write_text(summary, encoding="utf-8")
         make_html(df, last)
         make_js(df)
         print("渲染完成（使用已落盘明细）")
@@ -329,6 +331,32 @@ def build_summary(df: pd.DataFrame) -> str:
     L.append("L1 信号策略（V2 h10，死区子集；只统计模型表态的期数）：")
     L += _strategy_block(df)
     L.append("")
+    ff = OUT / "meta_flag_series.csv"
+    if ff.exists():
+        L.append("在线元规则·生产参数（K=126 c=0.55 mom=250，触发时下行→上行；"
+                 "旗标来自51日频OOS）：")
+        try:
+            fl = pd.read_csv(ff, index_col=0, parse_dates=True)["flag"]
+            for h, ik, ak in [(5, "implied5", "actual5"), (10, "imp0", "actual10"),
+                              (15, "implied15", "actual15"), (20, "imp20v0", "actual20")]:
+                if ik not in df.columns:
+                    continue
+                d = df.dropna(subset=[ik, ak]).copy()
+                trig = fl.reindex(pd.to_datetime(d["asof"])).fillna(False).values
+                move = (d[ak] - d["close"]) * 100
+                dn = (move < 0).astype(int).values
+                s = (move.abs() >= DEADZONE_BP).values
+                pred = (d[ik] < d["close"]).astype(int).values
+                pred2 = np.where(trig & (pred == 1), 0, pred)
+                base = (pred == dn)[s]
+                after = (pred2 == dn)[s]
+                if s.sum():
+                    L.append(f"  h{h}: base {base.mean()*100:.1f}% -> 规则后 "
+                             f"{after.mean()*100:.1f}% (n={int(s.sum())}, "
+                             f"网格触发率 {trig.mean()*100:.0f}%)")
+        except Exception as exc:  # noqa: BLE001
+            L.append(f"  (旗标读取失败: {exc})")
+        L.append("")
     L.append("NN(单seed·月频)参考：")
     L += _hit_block(df, "impliednn10", "actual10", "NN")
     L.append("")

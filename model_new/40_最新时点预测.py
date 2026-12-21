@@ -349,8 +349,79 @@ XGB21协议训练窗756条、隐含点位=当前值±(1-2p)×近730日|变动|�
 完整报告见 data_new/out/近两年回测对比.html。</p></div>"""
 
 
+def load_meta_switch(asof: pd.Timestamp) -> dict | None:
+    """读取51震荡市自适应开关状态（asof匹配才使用）"""
+    f = OUT / "meta_flag_status.json"
+    if not f.exists():
+        return None
+    try:
+        d = json.loads(f.read_text(encoding="utf-8"))
+        if d.get("asof") == asof.date().isoformat():
+            return d
+    except Exception:
+        pass
+    return None
+
+
+def apply_meta_switch(sig: pd.DataFrame, meta: dict | None) -> pd.DataFrame:
+    """触发时按在线元规则修正信号：h10/h15/h20 下行→上行；h5 判下行需融合概率≥0.9。
+    概率数值保持透明不变，仅翻转信号表述；台账记录修正后信号供44对账。"""
+    if not meta or not meta.get("triggered"):
+        sig["震荡市开关"] = "未触发" if meta else "-"
+        return sig
+    h5_thr = float(meta.get("h5_action_thr", 0.9))
+    for i, r in sig.iterrows():
+        h = r["周期"]
+        was = str(r.get("融合信号", ""))
+        if h == "h5":
+            flip = was.startswith("下行") and (pd.isna(r.get("融合概率"))
+                                                or r["融合概率"] < h5_thr)
+        else:
+            flip = was.startswith("下行")
+        if flip:
+            sig.at[i, "信号"] = "上行(债跌)"
+            sig.at[i, "融合信号"] = "上行(债跌)"
+            sig.at[i, "震荡市开关"] = f"已触发·下行→上行(近{meta.get('K')}已兑现命中{meta.get('acc_recent'):.2f}<阈值)"
+        else:
+            sig.at[i, "震荡市开关"] = "已触发·本信号未变"
+    return sig
+
+
+def _meta_line(meta: dict | None) -> str:
+    if not meta:
+        return ""
+    if meta.get("triggered"):
+        return ("&nbsp;|&nbsp;<b>震荡市自适应开关：</b>"
+                f"<span style='color:#d97706;font-weight:bold'>已触发</span>"
+                f"（近{meta.get('K')}个已兑现h20预测命中 "
+                f"{(meta.get('acc_recent') or 0):.2f} &lt; 阈值{meta.get('acc_threshold')}，"
+                f"250日动量 {meta.get('mom250_bp'):+.0f}bp）")
+    acc = meta.get("acc_recent")
+    if acc is None:
+        return ""
+    return ("&nbsp;|&nbsp;<b>震荡市自适应开关：</b>未触发"
+            f"（近{meta.get('K')}个已兑现h20预测命中 "
+            f"{acc:.2f} ≥ 阈值{meta.get('acc_threshold')}）")
+
+
+def _meta_card(meta: dict | None) -> str:
+    if not meta or not meta.get("triggered"):
+        return ""
+    return f"""
+<div class="card" style="background:#fff7e6;border-left:4px solid #f59e0b">
+<b style="color:#92400e">⚡ 震荡市自适应开关已触发 —— 在线元规则修正</b>
+<p style="margin:8px 0">触发依据：模型近{meta.get('K')}个<b>已兑现</b>的h20预测命中率
+{(meta.get('acc_recent') or 0):.2f}，低于阈值{meta.get('acc_threshold')}（模型近期系统性
+把震荡市误判为下行），且250个交易日收益率累计变动{meta.get('mom250_bp'):+.1f}bp
+（长期债券牛市）。按规则：本页h10/h15/h20的"看下行"信号已翻转为"看上行"（概率数值
+保持透明不变）；h5判下行需融合概率≥{meta.get('h5_action_thr')}。</p>
+<p style="color:#888;font-size:12px;margin:4px 0">{meta.get('disclosure','')}</p>
+</div>"""
+
+
 def make_html(asof, ymode: str, sig: pd.DataFrame, y: pd.Series,
-              hist: dict[str, pd.Series], llm: dict | None = None) -> None:
+              hist: dict[str, pd.Series], llm: dict | None = None,
+              meta: dict | None = None) -> None:
     """自包含SVG：收益率历史 + 融合模型的前向隐含点位射线（单面板简洁版）。
     sig 可含 LLM 修正列；llm 为 41 脚本分析结果时追加解读卡片。"""
 
@@ -443,14 +514,19 @@ def make_html(asof, ymode: str, sig: pd.DataFrame, y: pd.Series,
                 f"<td>{fmt(r.get('修正信号'))}</td>"
                 f"<td>{fmt(r.get('修正隐含点位(%)'))}</td>")
 
+    def _flip_mark(r):
+        m = str(r.get("震荡市开关", ""))
+        return "⚡" if m.startswith("已触发·下行") else ""
+
     tbl = "".join(
         f"<tr><td>{r['周期']}</td><td>{r['到期日']}</td>"
         f"<td style='color:{'green' if r['下行概率'] >= 0.5 else 'red'};font-weight:bold'>"
-        f"{r['下行概率']:.3f}</td><td>{r['信号']}</td><td>{r['隐含点位估算(%)']}</td>"
+        f"{r['下行概率']:.3f}</td><td>{r['信号']}{_flip_mark(r)}</td>"
+        f"<td>{r['隐含点位估算(%)']}</td>"
         f"<td>{fmt(r.get('NN概率'))}</td>"
         f"<td style='color:{'green' if (r.get('融合概率') or 0) >= 0.5 else 'red'};font-weight:bold'>"
         f"{fmt(r.get('融合概率'))}</td><td style='color:#6b7280'>{fmt(r.get('融合分级'))}</td>"
-        f"<td>{fmt(r.get('融合信号'))}</td>"
+        f"<td>{fmt(r.get('融合信号'))}{_flip_mark(r)}</td>"
         f"<td>{fmt(r.get('融合隐含点位(%)'))}</td>"
         f"{fix_cells(r)}"
         f"<td>{r['训练样本截至']}</td></tr>" for _, r in sig.iterrows())
@@ -494,7 +570,9 @@ padding:6px 12px;text-align:center}}th{{background:#f5f7fa}}</style></head><body
 &nbsp;|&nbsp;<b>特征口径：</b>{ymode}
 &nbsp;|&nbsp;<b>当日收盘：</b>{y[asof]:.4f}%
 &nbsp;|&nbsp;<b>较前日：</b>{(y[asof] - y.loc[:asof].iloc[-2]) * 100:+.1f}bp
-&nbsp;|&nbsp;<b>协议：</b>滚动756窗口/21脚本超参/四周期XGB+NN融合</div>
+&nbsp;|&nbsp;<b>协议：</b>滚动756窗口/21脚本超参/四周期XGB+NN融合
+{_meta_line(meta)}</div>
+{_meta_card(meta)}
 <div class="card"><table><tr><th>周期</th><th>到期日</th><th>XGB下行概率</th>
 <th>XGB信号</th><th>XGB隐含点位</th><th>NN概率</th><th>融合概率</th>
 <th>融合分级</th><th>融合信号</th><th>融合隐含点位</th>{fix_head}<th>训练样本截至</th></tr>{tbl}</table>
@@ -543,6 +621,8 @@ def main() -> None:
         print("  --retrain: 忽略当日缓存，强制重训")
     sig = predict_asof(feats, y, asof,
                        with_nn=not args.no_nn, retrain=args.retrain)
+    meta = load_meta_switch(asof)
+    sig = apply_meta_switch(sig, meta)
     sig.insert(0, "发出日", asof.date().isoformat())
     sig.insert(1, "特征口径", ymode)
     sig.insert(2, "当日收益率", round(y[asof], 4))
@@ -566,7 +646,7 @@ def main() -> None:
             d = pd.read_csv(p)
             d["date"] = pd.to_datetime(d["date"])
             hist[f"XGB h{h}"] = d.set_index("date")["proba_down"]
-    make_html(asof, ymode, sig, y, hist)
+    make_html(asof, ymode, sig, y, hist, meta=meta)
     print(f"  输出: {HTML}")
 
 

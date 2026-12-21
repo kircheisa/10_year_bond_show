@@ -1,0 +1,13 @@
+{
+ "asof": "2026-12-17",
+ "triggered": false,
+ "acc_recent": 0.7381,
+ "acc_threshold": 0.55,
+ "K": 126,
+ "mom_window": 250,
+ "meta_h": 20,
+ "mom250_bp": -35.86,
+ "h5_action_thr": 0.9,
+ "triggered_days_pct_2018_2026": 13.1,
+ "disclosure": "触发判定仅使用已兑现预测(s<=t-20)与截至t日的收益率，无未来信息；参数K/c/mom为宽平台内固定值(K63-189×c0.52-0.58均有效)，经2020与2025两段制度切换期验证，存在事后标定残余风险；旗标基于43v4nb特征的h20日频OOS（21协议）。"
+}
